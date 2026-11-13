@@ -36,13 +36,15 @@ const router = createRouter({
       props: true,
     },
     {
-      path: '/message/list',
+      // folder: path segments of the folder, empty for the message root
+      path: '/message/list/:folder*',
       name: 'list_messages',
       component: MessageList,
       props: false,
     },
     {
-      path: '/message/view/:msgPath',
+      // msgPath: path segments of the message file
+      path: '/message/view/:msgPath+',
       name: 'view_message',
       component: MessageView,
       props: false,

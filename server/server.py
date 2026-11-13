@@ -482,20 +482,20 @@ def get_invoices_without_daily_closing_count() -> Response:
 # region Messages
 
 @app.route("/api/message/list", methods=["GET"])
-def get_messages() -> Response:
-    msgs: list[messages.Message] = messages.get_messages_list()
-    # Convert Message objects to dicts, ensuring path is a string
-    msgs_dicts: list[dict[str, Any]] = []
-    for msg in msgs:
-        msg_dict: dict[str, Any] = asdict(msg)
-        # # Explicitly convert the Path object to a string
-        # if isinstance(msg_dict.get("path"), pathlib.Path):
-        #     msg_dict["path"] = str(msg_dict["path"])
-        msgs_dicts.append(msg_dict)
-    return jsonify({"success": True, "messages": msgs_dicts})
+@app.route("/api/message/list/<path:folder_path>", methods=["GET"])
+def get_messages(folder_path: str = "") -> Response:
+    """
+    List the subfolders and messages directly inside a message folder
+    (the message root if no folder is given).
+    """
+    try:
+        listing: messages.MessageListing = messages.list_folder(folder_path)
+    except FileNotFoundError:
+        return jsonify({'success': False, 'message': f'Folder not found: {folder_path}'})
+    return jsonify({"success": True, **asdict(listing)})
 
 
-@app.route("/api/message/<string:message_path>", methods=["GET"])
+@app.route("/api/message/<path:message_path>", methods=["GET"])
 def send_message(message_path: str) -> Response:
     try:
         msg: messages.Message = messages.get_message(message_path)
@@ -505,19 +505,13 @@ def send_message(message_path: str) -> Response:
         return jsonify({'success': False})
 
 
-@app.route("/message/html/<string:message_path>/", methods=["GET"])
-@app.route("/message/html/<string:message_path>/<path:path>", methods=["GET"])
-def send_html_message(message_path: str, path: str | None = None) -> Response:
-    try:
-        msg: messages.Message = messages.get_message(message_path)
-        if msg.type != "html":
-            raise ValueError
-    except FileNotFoundError:
-        return jsonify({'success': False})
-
-    if path is None:
-        path = f"{msg.name}.{msg.type}"
-    return send_from_directory(messages.MESSAGEDIR / message_path, path)
+@app.route("/message/html/<path:file_path>", methods=["GET"])
+def send_html_message(file_path: str) -> Response:
+    """
+    Serves a file below the message root: the HTML message itself (iframe source)
+    and the assets it references relatively.
+    """
+    return send_from_directory(messages.MESSAGEDIR, file_path)
 
 
 @app.route("/api/recipe/list", methods=["GET"])

@@ -80,13 +80,14 @@ This document outlines the API endpoints provided by the Flask backend (`server.
 ## Messages
 
 *   **`GET /api/message/list`**
-    *   Retrieves a list of available predefined messages (metadata: name, path, type, etc.).
-*   **`GET /api/message/<string:message_path>`**
-    *   Retrieves the full details, including content (for 'txt' type), of a specific message identified by its path segment.
-*   **`GET /message/html/<string:message_path>/`**
-    *   Serves the primary HTML file (e.g., `message_name.html`) for an HTML-type message. Intended for use as an `<iframe>` source.
-*   **`GET /message/html/<string:message_path>/<path:path>`**
-    *   Serves auxiliary static files (like CSS, JS, images) associated with an HTML-type message. The `<path:path>` variable represents the relative path to the asset within the message's directory.
+*   **`GET /api/message/list/<path:folder_path>`**
+    *   Lists the direct contents of a message folder (the message root if no folder is given).
+    *   Schema: `{"success": true, "path": str, "folders": [{"path": str, "name": str}], "messages": [{"path": str, "name": str, "type": "txt"|"html", "folder": str, "content": ""}]}`
+    *   Unknown folders (or single-message folders) return `{"success": false, "message": ...}`.
+*   **`GET /api/message/<path:message_path>`**
+    *   Retrieves a message including its `content`. `message_path` is the file path relative to the message root (e.g. `schulungen/kassa/Kassa.txt`). `folder` is the category folder the message is listed in.
+*   **`GET /message/html/<path:file_path>`**
+    *   Serves a file below the message root: the HTML message itself (used as `<iframe>` source) and assets it references with relative paths.
 
 ## Recipes
 

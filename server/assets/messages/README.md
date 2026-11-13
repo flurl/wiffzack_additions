@@ -43,4 +43,40 @@ Each message requires its own dedicated sub-folder within the base directory.
 
 ---
 
+---
+
+### 3. Folders (Categories)
+
+Messages can be grouped into folders, which can be nested to any depth. In the UI
+you tap a folder to open it and `⬅ ..` to go back up.
+
+- A folder **without subfolders** that contains a `.txt`/`.html` file is a **single message**
+  (the format described above). If it holds several message files, the first one by name is used.
+- A folder **with subfolders** is a **category** and shows up as a folder in the UI.
+- `.txt`/`.html` files placed directly in a category (or in the message root) are listed as
+  messages too.
+- Empty folders and folders starting with `.` are ignored. Entries are sorted by name.
+
+Example:
+
+```
+server/assets/messages/
+├── garderobe_einbonieren/            → message "Garderobe einbonieren"
+│   └── Garderobe einbonieren.txt
+└── schulungen/                       → folder "schulungen"
+    ├── Allgemein.txt                 → message "Allgemein"
+    ├── kassa/                        → message "Kassa" (single-message folder)
+    │   └── Kassa.txt
+    └── bar/                          → folder "bar" (has a subfolder)
+        └── cocktails/                → message "Cocktails" (HTML with assets)
+            ├── Cocktails.html
+            └── mojito.png
+```
+
+Note: a folder that contains only message files and no subfolders is always treated as
+**one** message. To show several messages inside a folder, give each one its own
+subfolder or add at least one subfolder.
+
+---
+
 After creating the necessary folder and file(s), the server should automatically pick up the new message.

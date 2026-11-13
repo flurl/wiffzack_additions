@@ -26,7 +26,7 @@ Production runs on **Windows** (see `tools/*.cmd`, `tools/*.ps1`, `menu_button/l
 - `server/wiffzack/types.py` — `DBResult` (`list[tuple] | None`), `Article`, `StorageModifier`
 - `server/lib/config.py` — TOML config loader; merges base config with `~/.wiffzack_additions/config.toml`
 - `server/lib/checklist.py` — checklist dataclasses + functions taking a `DatabaseConnection` (call with `get_db().connection`)
-- `server/lib/messages.py` — reads messages from `server/assets/messages/<folder>/*.txt|*.html`
+- `server/lib/messages.py` — file-based messages below `server/assets/messages/`: leaf folders are single messages, folders with subfolders are categories (see `assets/messages/README.md`)
 - `server/print_service.py` — standalone invoice renderer (ESC/POS or HTML) using `step` templates from `server/print_templates/` and `lib/EscPos/EscPosHTMLParser.py`
 
 ### Key Frontend Files

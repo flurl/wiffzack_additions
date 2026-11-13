@@ -129,56 +129,164 @@ def test_api_recipe_list(monkeypatch):
         assert b"Tomato" in resp.data
 
 
+@pytest.fixture
+def message_tree(tmp_path, monkeypatch):
+    """
+    Message root with:
+      single/Single.txt                      -> single message (old format)
+      html_msg/Page.html + script.js         -> single HTML message with asset
+      cat/Loose.txt                          -> loose message in a category
+      cat/sub_msg/Sub.txt                    -> single message inside a category
+      cat/nested/deep/Deep.txt               -> nested category
+      empty/                                 -> ignored
+      root.txt                               -> loose message in the root
+    """
+    files = {
+        "single/Single.txt": "single",
+        "html_msg/Page.html": "<h1>page</h1>",
+        "html_msg/script.js": "// js",
+        "cat/Loose.txt": "loose",
+        "cat/sub_msg/Sub.txt": "sub",
+        "cat/nested/deep/Deep.txt": "deep",
+        "root.txt": "root",
+    }
+    for rel, content in files.items():
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(content, encoding="utf-8")
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setattr(messages, "MESSAGEDIR", tmp_path)
+    return tmp_path
+
+
+def test_messages_list_root(message_tree):
+    """Root listing: folders with subfolders are categories, leaf folders are single
+    messages (backwards compatible with the old one-folder-per-message format),
+    loose files are messages, empty folders are skipped; all sorted by name."""
+    listing = messages.list_folder("")
+    assert listing.path == ""
+    assert [(f.path, f.name) for f in listing.folders] == [("cat", "cat")]
+    assert [m.path for m in listing.messages] == [
+        "html_msg/Page.html", "root.txt", "single/Single.txt"]
+    assert all(m.folder == "" for m in listing.messages)
+    assert all(m.content == "" for m in listing.messages)
+
+
+def test_messages_list_category(message_tree):
+    """A category lists its subcategories and both loose and folder messages."""
+    listing = messages.list_folder("cat")
+    assert [f.path for f in listing.folders] == ["cat/nested"]
+    assert [m.path for m in listing.messages] == ["cat/Loose.txt", "cat/sub_msg/Sub.txt"]
+    assert all(m.folder == "cat" for m in listing.messages)
+
+
+def test_messages_list_rejects_message_folder_and_traversal(message_tree):
+    """Listing a single-message folder, a missing folder or a path outside the root
+    raises FileNotFoundError (guards against `..` path traversal)."""
+    for bad in ["single", "does_not_exist", "..", "cat/../.."]:
+        with pytest.raises(FileNotFoundError):
+            messages.list_folder(bad)
+
+
+def test_messages_get_message(message_tree):
+    """get_message returns content and the folder the message is listed in:
+    for a single-message folder that is the folder's parent, for a loose file its own folder."""
+    sub = messages.get_message("cat/sub_msg/Sub.txt")
+    assert (sub.name, sub.type, sub.content, sub.folder) == ("Sub", "txt", "sub", "cat")
+    loose = messages.get_message("cat/Loose.txt")
+    assert loose.folder == "cat"
+    page = messages.get_message("html_msg/Page.html")
+    assert (page.type, page.folder) == ("html", "")
+
+
+def test_messages_get_message_rejects_invalid(message_tree):
+    """Non-message files, folders, missing files and paths escaping the root are rejected."""
+    for bad in ["html_msg/script.js", "cat", "missing.txt", "../outside.txt"]:
+        with pytest.raises(FileNotFoundError):
+            messages.get_message(bad)
+
+
 def test_api_get_messages(monkeypatch):
+    """GET /api/message/list returns the root listing (folders + messages) as JSON."""
     app = server.app
-    # Patch messages.get_messages_list to return a dummy list of messages
-    monkeypatch.setattr(
-        server.messages, "get_messages_list", lambda: [
-            messages.Message(path="foo", name="bar",
-                             type="txt", content="hello"),
-            messages.Message(path="bob", name="alice", type="txt",
-                             content="hello from bob to alice")
-        ])
+    calls = []
+
+    def fake_list_folder(path):
+        calls.append(path)
+        return messages.MessageListing(
+            path="",
+            folders=[messages.MessageFolder(path="cat", name="cat")],
+            messages=[messages.Message(path="foo/bar.txt", name="bar", type="txt")])
+    monkeypatch.setattr(server.messages, "list_folder", fake_list_folder)
     with app.test_client() as client:
         resp = client.get("/api/message/list")
-        assert resp.status_code == 200
-        assert resp.is_json
         data = resp.get_json()
-        assert "messages" in data
-        assert isinstance(data["messages"], list)
-        assert len(data["messages"]) >= 2
-        paths = [msg["path"] for msg in data["messages"]]
-        assert "foo" in paths
-        assert "bob" in paths
+        assert resp.status_code == 200
+        assert data["success"] is True
+        assert data["folders"] == [{"path": "cat", "name": "cat"}]
+        assert data["messages"][0]["path"] == "foo/bar.txt"
+        assert calls == [""]
+
+
+def test_api_get_messages_subfolder(monkeypatch):
+    """GET /api/message/list/<nested path> passes the whole folder path through
+    (and is not swallowed by the /api/message/<path> route)."""
+    app = server.app
+    calls = []
+    monkeypatch.setattr(server.messages, "list_folder",
+                        lambda path: calls.append(path) or messages.MessageListing(path=path))
+    with app.test_client() as client:
+        resp = client.get("/api/message/list/cat/nested")
+        assert resp.get_json()["success"] is True
+        assert calls == ["cat/nested"]
+
+
+def test_api_get_messages_folder_not_found(monkeypatch):
+    """An unknown folder yields success False with HTTP 200 (project error convention)."""
+    def raise_fnf(path):
+        raise FileNotFoundError(path)
+    monkeypatch.setattr(server.messages, "list_folder", raise_fnf)
+    with server.app.test_client() as client:
+        resp = client.get("/api/message/list/nope")
+        assert resp.status_code == 200
+        assert resp.get_json()["success"] is False
 
 
 def test_api_send_message(monkeypatch):
+    """GET /api/message/<nested file path> returns the message including content."""
     app = server.app
+    calls = []
     monkeypatch.setattr(server.messages, "get_message",
-                        lambda path: messages.Message(path="foo", name="bar", type="txt", content="hello"))
+                        lambda path: calls.append(path) or messages.Message(
+                            path=path, name="bar", type="txt", content="hello", folder="cat"))
     with app.test_client() as client:
-        resp = client.get("/api/message/foo")
-        assert resp.status_code == 200
-        assert resp.is_json
-        assert b"foo" in resp.data
-        assert b"bar" in resp.data
-        assert b"txt" in resp.data
-        assert b"hello" in resp.data
+        resp = client.get("/api/message/cat/foo/bar.txt")
+        msg = resp.get_json()["data"]["message"]
+        assert calls == ["cat/foo/bar.txt"]
+        assert (msg["name"], msg["content"], msg["folder"]) == ("bar", "hello", "cat")
 
 
-def test_api_send_html_message(monkeypatch):
-    app = server.app
-    # Patch messages.get_message to return a dummy HTML message
-    monkeypatch.setattr(server.messages, "get_message",
-                        lambda path: messages.Message(path="foo", name="bar", type="html", content="<h1>hello</h1>"))
-    # Patch send_from_directory to return a dummy HTML response
-    monkeypatch.setattr(server, "send_from_directory", lambda folder, filename: Response(
-        "<h1>hello</h1>", status=200, mimetype="text/html"))
-    with app.test_client() as client:
-        resp = client.get("/message/html/foo/")
+def test_api_send_message_not_found(monkeypatch):
+    """A missing message yields success False."""
+    def raise_fnf(path):
+        raise FileNotFoundError(path)
+    monkeypatch.setattr(server.messages, "get_message", raise_fnf)
+    with server.app.test_client() as client:
+        assert client.get("/api/message/x/y.txt").get_json()["success"] is False
+
+
+def test_api_send_html_message(message_tree):
+    """/message/html/<file path> serves the HTML file and its relatively referenced assets
+    from the message tree; paths escaping the root give 404."""
+    with server.app.test_client() as client:
+        resp = client.get("/message/html/html_msg/Page.html")
         assert resp.status_code == 200
-        assert resp.is_json is False
-        assert b"<h1>hello</h1>" in resp.data
+        assert b"<h1>page</h1>" in resp.data
+        resp.close()
+        resp = client.get("/message/html/html_msg/script.js")
+        assert resp.status_code == 200
+        resp.close()
+        assert client.get("/message/html/../server.py").status_code == 404
 
 
 def test_api_get_invoice_type(monkeypatch):
