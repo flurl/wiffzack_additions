@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 **Wiffzack Additions** enhances the [Wiffzack](https://finanzkasse.at) tally counter software for hospitality environments, focusing on storage/inventory management, invoicing, checklists, and messaging. It is a kiosk-oriented system deployed across multiple bar terminals. It reads and writes the **existing Wiffzack SQL Server database** directly (German table/column names such as `artikel_basis`, `lager_details`; stored procedures like `insert_lagerdetail`; functions like `internal_lager_artikel_by_priority`), plus some of its own tables (`checklist_*`).
 
-Production runs on **Windows** (see `tools/*.cmd`, `tools/*.ps1`, `menu_button/launch_on_top.ps1`); development happens on Linux (`venv_linux/` at repo root, gitignored). If the system Python is upgraded the venv breaks (it symlinks `/usr/bin/python3`); rebuild with `python3 -m venv --clear venv_linux && venv_linux/bin/pip install -r requirements.txt`.
+Production runs on **Windows** (see `tools/*.cmd`, `tools/*.ps1`, `menu_button/launch_on_top.ps1`); development happens on Linux (`venv_linux/` at repo root, gitignored). If the system Python is upgraded the venv breaks (it symlinks `/usr/bin/python3`); rebuild with `python3 -m venv --clear venv_linux && venv_linux/bin/pip install -r requirements-dev.txt`.
 
 ## Architecture
 
@@ -51,7 +51,7 @@ npm run preview   # Preview production build
 ### Backend — run everything from inside `server/`
 
 ```bash
-pip install -r ../requirements.txt        # requirements.txt lives at the repo root
+pip install -r ../requirements-dev.txt    # dev deps (pytest, stubs) + requirements.txt; both at repo root
 python server.py                          # Run dev server (host/port from [server] config)
 pytest test_server.py                     # Run all tests
 pytest test_server.py -v -k "test_name"   # Run a single test

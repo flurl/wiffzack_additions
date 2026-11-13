@@ -15,7 +15,6 @@ import csv
 from flask import Flask, jsonify, make_response, render_template, request, send_from_directory, g
 from flask.wrappers import Response
 from flask_cors import CORS
-from werkzeug.wrappers import Response
 from wiffzack import Database
 from wiffzack.db_connection import DatabaseConnection
 from wiffzack.types import Article, StorageModifier, DBResult
@@ -70,7 +69,7 @@ def get_db() -> Database:
 
 
 @app.teardown_appcontext
-def teardown_db(exception: BaseException | None = None) -> None:
+def teardown_db(_exception: BaseException | None = None) -> None:
     db = g.pop('db', None)
     if db is not None:
         db.close()
@@ -141,7 +140,7 @@ def get_storage_article_groups(storage_id: int | None = None) -> Response:
     if storage_id is None:
         result: DBResult = db.get_all_storage_article_groups()
     else:
-        result: DBResult = db.get_article_groups_in_storage(storage_id)
+        result = db.get_article_groups_in_storage(storage_id)
     return mk_response(result)
 
 
@@ -217,7 +216,7 @@ def update_storage(to_storage_id: int | None = None, from_storage_id: int | None
 
     if to_storage_id is not None:
         try:
-            result: DBResult = db.get_storage_name(to_storage_id)
+            result = db.get_storage_name(to_storage_id)
             assert result is not None
             to_storage_name: str = result[0][0]
         except AssertionError:
@@ -227,9 +226,9 @@ def update_storage(to_storage_id: int | None = None, from_storage_id: int | None
             for article in articles.values():
                 logger.debug(
                     f"Processing addition for article: {article} to storage: {to_storage_id}")
-                sm: StorageModifier = StorageModifier(article=Article(article["id"], article["name"]),
-                                                      storage_id=to_storage_id,
-                                                      amount=article["amount"])
+                sm = StorageModifier(article=Article(article["id"], article["name"]),
+                                     storage_id=to_storage_id,
+                                     amount=article["amount"])
                 db.add_article_to_storage(sm, absolute=absolute)
                 storage_transfer_logger.info(
                     f"Added|{sm.amount}|{sm.article.id}-{sm.article.name}|{to_storage_id}-{to_storage_name}"
@@ -336,7 +335,7 @@ def set_init_inventory(storage_id: int) -> Response:
             for line in csvFile:
                 id: int = int(line["article_id"])
                 amount: int = int(line["amount"])
-                result: DBResult = db.get_article(id)
+                result = db.get_article(id)
                 assert result is not None
                 article_name: str = result[0][1]
                 sm: StorageModifier = StorageModifier(article=Article(id, article_name),

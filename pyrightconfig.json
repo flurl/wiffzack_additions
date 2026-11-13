@@ -1,0 +1,14 @@
+{
+    "venvPath": ".",
+    "venv": "venv_linux",
+    "typeCheckingMode": "strict",
+    "executionEnvironments": [
+        { "root": "server" }
+    ],
+    "exclude": [
+        "**/node_modules",
+        "**/__pycache__",
+        "venv_linux",
+        "client"
+    ]
+}

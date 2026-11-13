@@ -100,6 +100,10 @@ The Server component is the backend for Wiffzack Additions, built with Flask (a 
         pip install -r requirements.txt
         ```
         *This will install Flask, Flask-CORS, pymssql, requests, and any other dependencies needed by the server.*
+        *For development (tests, type checking) install `requirements-dev.txt` instead, which includes `requirements.txt`:*
+        ```bash
+        pip install -r requirements-dev.txt
+        ```
         *(Note: The `wiffzack` and `lib` directories within `server/` contain custom modules used by the application.)*
 3.  **Configuration:**
     *   The main configuration file is `server/config.toml`.
