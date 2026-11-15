@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, ref } from 'vue'
+import { computed, inject, markRaw, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 
@@ -44,9 +44,10 @@ const availableActions = computed(() => (message.value?.actions ?? [])
     .filter((action) => messageActions[action.type])
     .map((action) => ({ ...action, def: messageActions[action.type] })));
 
-const dialog = ref({ show: false, title: '', body: '', type: 'info' });
-const showDialog = ({ title, body, type = 'info' }) => {
-    dialog.value = { show: true, title, body, type };
+// an action shows either plain text (body) or its own component (component + props)
+const dialog = ref({ show: false, title: '', body: '', component: null, props: {}, type: 'info' });
+const showDialog = ({ title, body = '', component = null, props = {}, type = 'info' }) => {
+    dialog.value = { show: true, title, body, component: component && markRaw(component), props, type };
 };
 const closeDialog = () => {
     dialog.value.show = false;
@@ -79,7 +80,8 @@ const runAction = (action) => action.def.run(action.data, { t, showDialog });
         </template>
         <ModalDialog :show="dialog.show" :title="dialog.title" :type="dialog.type" :buttons="{ ok: true }"
             @ok="closeDialog" @cancel="closeDialog">
-            <pre class="dialog-body">{{ dialog.body }}</pre>
+            <component v-if="dialog.component" :is="dialog.component" v-bind="dialog.props" />
+            <pre v-else class="dialog-body">{{ dialog.body }}</pre>
         </ModalDialog>
     </div>
 </template>
