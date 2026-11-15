@@ -10,7 +10,10 @@ from flask import Flask, Response
 import pytest
 
 import server
-from lib import messages, checklist
+from datetime import date
+from email.message import EmailMessage
+
+from lib import messages, checklist, mail_import
 
 # Test mk_response returns JSON when Accept header is application/json
 
@@ -287,6 +290,375 @@ def test_api_send_html_message(message_tree):
         assert resp.status_code == 200
         resp.close()
         assert client.get("/message/html/../server.py").status_code == 404
+
+
+# region Message metadata, actions and mail import
+
+
+@pytest.fixture
+def msg_root(tmp_path, monkeypatch):
+    """Empty message root."""
+    monkeypatch.setattr(messages, "MESSAGEDIR", tmp_path)
+    return tmp_path
+
+
+def _write_dated_message(root, rel_folder, valid_from, valid_until):
+    folder = root / rel_folder
+    folder.mkdir(parents=True)
+    (folder / "Msg.txt").write_text("hi", encoding="utf-8")
+    (folder / messages.META_FILENAME).write_text(
+        pyjson.dumps({"valid_from": valid_from, "valid_until": valid_until}), encoding="utf-8")
+    return folder
+
+
+def test_messages_date_bound_visibility(msg_root):
+    """A message valid 2026-11-14..15 is listed and readable on both days only;
+    the day before and the day after the range it is hidden (requirement: shown on the
+    given date and the day after)."""
+    _write_dated_message(msg_root, "cat/dated", "2026-11-14", "2026-11-15")
+    (msg_root / "cat" / "Other.txt").write_text("x", encoding="utf-8")
+    for day, visible in [(date(2026, 11, 13), False), (date(2026, 11, 14), True),
+                         (date(2026, 11, 15), True), (date(2026, 11, 16), False)]:
+        names = [m.name for m in messages.list_folder("cat", today=day).messages]
+        assert ("Msg" in names) is visible, day
+        if visible:
+            assert messages.get_message("cat/dated/Msg.txt", today=day).content == "hi"
+        else:
+            with pytest.raises(FileNotFoundError):
+                messages.get_message("cat/dated/Msg.txt", today=day)
+
+
+def test_messages_report_validity_dates(msg_root):
+    """Listed and fetched messages carry their validity dates so the UI can show the date
+    of a date-bound message; undated and loose messages have None."""
+    _write_dated_message(msg_root, "cat/dated", "2026-11-14", "2026-11-15")
+    _write_dated_message(msg_root, "cat/undated", None, None)
+    (msg_root / "cat" / "Loose.txt").write_text("x", encoding="utf-8")
+    listed = {m.path: (m.valid_from, m.valid_until)
+              for m in messages.list_folder("cat", today=date(2026, 11, 14)).messages}
+    assert listed == {"cat/dated/Msg.txt": ("2026-11-14", "2026-11-15"),
+                      "cat/undated/Msg.txt": (None, None),
+                      "cat/Loose.txt": (None, None)}
+    msg = messages.get_message("cat/dated/Msg.txt", today=date(2026, 11, 15))
+    assert (msg.valid_from, msg.valid_until) == ("2026-11-14", "2026-11-15")
+
+
+def test_messages_delete_expired(msg_root):
+    """delete_expired removes only message folders whose valid_until lies before today;
+    current, future and undated messages stay."""
+    _write_dated_message(msg_root, "acc/old", "2026-11-10", "2026-11-11")
+    _write_dated_message(msg_root, "acc/current", "2026-11-14", "2026-11-15")
+    _write_dated_message(msg_root, "acc/undated", None, None)
+    assert messages.delete_expired(today=date(2026, 11, 14)) == 1
+    assert sorted(p.name for p in (msg_root / "acc").iterdir()) == ["current", "undated"]
+
+
+def test_messages_actions(msg_root):
+    """get_message returns known action files (<type>.json) of a message folder as actions;
+    unknown types and invalid JSON are ignored."""
+    folder = msg_root / "cat" / "inv"
+    folder.mkdir(parents=True)
+    (folder / "Inv.txt").write_text("body", encoding="utf-8")
+    (folder / "invoice_info.json").write_text('{"invoice": 42}', encoding="utf-8")
+    (folder / "unknown_action.json").write_text('{"x": 1}', encoding="utf-8")
+    msg = messages.get_message("cat/inv/Inv.txt")
+    assert [(a.type, a.data) for a in msg.actions] == [("invoice_info", {"invoice": 42})]
+
+    (folder / "invoice_info.json").write_text("{broken", encoding="utf-8")
+    assert messages.get_message("cat/inv/Inv.txt").actions == []
+
+
+def test_messages_loose_file_has_no_actions(msg_root):
+    """Action files only belong to single-message folders: a loose message in a category
+    must not pick up an invoice_info.json lying next to it."""
+    (msg_root / "cat" / "sub" / "deep").mkdir(parents=True)
+    (msg_root / "cat" / "Loose.txt").write_text("x", encoding="utf-8")
+    (msg_root / "cat" / "invoice_info.json").write_text("{}", encoding="utf-8")
+    assert messages.get_message("cat/Loose.txt").actions == []
+
+
+def test_api_send_message_includes_actions(monkeypatch):
+    """GET /api/message/<path> serialises the message's actions."""
+    monkeypatch.setattr(server.messages, "get_message", lambda path: messages.Message(
+        path=path, name="n", type="txt",
+        actions=[messages.MessageAction(type="invoice_info", data={"a": 1})]))
+    with server.app.test_client() as client:
+        msg = client.get("/api/message/x/n.txt").get_json()["data"]["message"]
+        assert msg["actions"] == [{"type": "invoice_info", "data": {"a": 1}}]
+
+
+def test_sanitize_name():
+    """sanitize_name produces safe, non-hidden Windows file names and falls back when empty."""
+    assert messages.sanitize_name('a/b\\c:d*e?"f<g>|h') == "a_b_c_d_e__f_g__h"
+    assert messages.sanitize_name("  ..hidden. ") == "hidden"
+    assert messages.sanitize_name("CON") == "_CON"
+    assert messages.sanitize_name("nul.txt") == "_nul.txt"
+    assert messages.sanitize_name("multi   space\ttab") == "multi space tab"
+    assert messages.sanitize_name("x" * 100) == "x" * 80
+    assert messages.sanitize_name(" ... ") == "Nachricht"
+
+
+def test_create_message(msg_root):
+    """create_message writes body, metadata and attachments into a new message folder;
+    a second message with the same (case-insensitive) name gets a ' (2)' suffix and no
+    temporary folder is left behind."""
+    path = messages.create_message("acc", "Bier ist aus", "body", {"message_id": "<1>"},
+                                   {"invoice_info.json": b'{"a": 1}'})
+    assert path == "acc/Bier ist aus/Bier ist aus.txt"
+    folder = msg_root / "acc" / "Bier ist aus"
+    assert (folder / "Bier ist aus.txt").read_text(encoding="utf-8") == "body"
+    assert pyjson.loads((folder / messages.META_FILENAME).read_text())["message_id"] == "<1>"
+    assert (folder / "invoice_info.json").read_bytes() == b'{"a": 1}'
+
+    path2 = messages.create_message("acc", "bier IST aus", "other")
+    assert path2 == "acc/bier IST aus (2)/bier IST aus.txt"
+    assert not [p for p in (msg_root / "acc").iterdir() if p.name.startswith(".tmp")]
+    assert messages.find_by_message_id("acc", "<1>") is True
+    assert messages.find_by_message_id("acc", "<2>") is False
+
+
+def _account(address="1st_floor@example.org", **kwargs):
+    defaults = dict(server="imap.example", port=993, ssl=True, username=address,
+                    password="pw", pin="1234")
+    defaults.update(kwargs)
+    return mail_import.MailAccount(address=address, **defaults)
+
+
+def test_parse_subject():
+    """Subjects follow 'PIN [YYYY-MM-DD] SUBJECT': the PIN must be the exact first token,
+    an optional valid date follows, the rest is the name (fallback: date or 'Nachricht')."""
+    p = mail_import.parse_subject
+    assert p("1234 Bier ist aus", "1234") == mail_import.ParsedSubject("Bier ist aus")
+    assert p("  1234   2026-11-14   Party  ", "1234") == mail_import.ParsedSubject(
+        "Party", date(2026, 11, 14))
+    assert p("1234 2026-11-14", "1234") == mail_import.ParsedSubject(
+        "2026-11-14", date(2026, 11, 14))
+    assert p("1234", "1234") == mail_import.ParsedSubject("Nachricht")
+    assert p("1234 2026-11-14x text", "1234") == mail_import.ParsedSubject("2026-11-14x text")
+    assert p("12345 text", "1234") is None      # PIN must not just be a prefix
+    assert p("Fwd: 1234 text", "1234") is None
+    assert p("1234 2026-13-40 text", "1234") is None  # invalid date -> ignored
+    assert p("anything", "") is None            # no PIN configured -> import nothing
+
+
+def test_account_folder_names():
+    """Folder = local part of the address; if local parts clash, all clashing accounts use the
+    full address (independent of config order); an explicit folder wins; still clashing
+    accounts are skipped."""
+    accounts = [_account("1st_floor@example.org"), _account("info@a.at"),
+                _account("INFO@b.at"), _account("bar@x.at", folder="Bar Team"),
+                _account("other@x.at", folder="1st_floor")]
+    assert mail_import.account_folder_names(accounts) == {
+        "1st_floor@example.org": "1st_floor",
+        "info@a.at": "info@a.at",
+        "INFO@b.at": "INFO@b.at",
+        "bar@x.at": "Bar Team",
+    }
+
+
+def test_load_accounts_defaults():
+    """Accounts inherit PIN and IMAP folder names from [mail]; username defaults to the
+    address, port to 993 (SSL) or 143 (STARTTLS); accounts missing required keys are skipped."""
+    cfg = {"mail": {"pin": "9", "processed_folder": "INBOX.done", "accounts": [
+        {"address": "a@x.at", "server": "s", "password": "p"},
+        {"address": "b@x.at", "server": "s", "password": "p", "ssl": False, "pin": "7"},
+        {"address": "broken@x.at"},
+    ]}}
+    a, b = mail_import.load_accounts(cfg)
+    assert (a.username, a.port, a.pin, a.processed_folder, a.ignored_folder) == (
+        "a@x.at", 993, "9", "INBOX.done", "ignored")
+    assert (b.port, b.ssl, b.pin) == (143, False, "7")
+
+
+def _mail(subject, text=None, html=None, attachments=(), message_id="<m1@x>"):
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = "chef@example.org"
+    msg["Message-ID"] = message_id
+    msg["Date"] = "Sat, 14 Nov 2026 10:00:00 +0100"
+    if text is not None:
+        msg.set_content(text)
+        if html is not None:
+            msg.add_alternative(html, subtype="html")
+    elif html is not None:
+        msg.set_content(html, subtype="html")
+    for name, data in attachments:
+        msg.add_attachment(data, maintype="application", subtype="json", filename=name)
+    return msg
+
+
+def test_extract_body():
+    """The plain text part is preferred; HTML-only mails are converted to text with
+    scripts/styles dropped (no sender HTML is ever served)."""
+    assert mail_import.extract_body(_mail("s", text="plain", html="<b>html</b>")) == "plain"
+    html = ("<html><head><style>p{}</style></head><body><p>Hallo &amp; Servus</p>"
+            "<script>alert(1)</script><p>Zeile<br>zwei</p></body></html>")
+    assert mail_import.extract_body(_mail("s", html=html)) == "Hallo & Servus\n\nZeile\nzwei"
+
+
+def test_iter_action_attachments():
+    """Only known action JSON attachments are kept (name matched case-insensitively);
+    invalid JSON and other attachments are dropped."""
+    msg = _mail("s", text="t", attachments=[
+        ("Invoice_Info.json", b'{"nr": 1}'), ("other.json", b"{}")])
+    assert [(n, pyjson.loads(d)) for n, d in mail_import.iter_action_attachments(msg)] == [
+        ("invoice_info.json", {"nr": 1})]
+    broken = _mail("s", text="t", attachments=[("invoice_info.json", b"{nope")])
+    assert list(mail_import.iter_action_attachments(broken)) == []
+
+
+class FakeIMAP:
+    """Minimal imaplib.IMAP4 stand-in recording the commands issued."""
+
+    def __init__(self, mails, caps=("IMAP4REV1", "MOVE")):
+        self.mails = mails  # uid (str) -> raw mail bytes
+        self.caps = caps
+        self.calls = []
+        self.created = []
+        self.logged_out = False
+
+    def capability(self):
+        return "OK", [" ".join(self.caps).encode()]
+
+    def create(self, mailbox):
+        self.created.append(mailbox)
+        return "NO", [b"[ALREADYEXISTS]"]
+
+    def select(self, mailbox):
+        self.calls.append(("SELECT", mailbox))
+        return "OK", [str(len(self.mails)).encode()]
+
+    def uid(self, command, *args):
+        self.calls.append((command, *args))
+        if command == "SEARCH":
+            return "OK", [" ".join(self.mails).encode()]
+        if command == "FETCH":
+            return "OK", [(b"1 (UID 1 BODY[] {1}", self.mails[args[0]]), b")"]
+        return "OK", [b""]
+
+    def expunge(self):
+        self.calls.append(("EXPUNGE_ALL",))
+        return "OK", [b""]
+
+    def logout(self):
+        self.logged_out = True
+
+
+def _run_account(monkeypatch, fake, account=None):
+    monkeypatch.setattr(mail_import, "_connect", lambda acc: fake)
+    mail_import.process_account(account or _account(), "1st_floor")
+
+
+def test_process_account_imports_and_ignores(msg_root, monkeypatch):
+    """A mail with the PIN becomes a date-bound message (valid on the date and the day after)
+    with its action attachment, is flagged \\Seen and moved to 'processed'; a mail without
+    the PIN is flagged \\Seen and moved to 'ignored'. IMAP folders are created up front."""
+    fake = FakeIMAP({
+        "1": _mail("1234 2026-11-14 Bier ist aus", text="Kein Bier",
+                    attachments=[("invoice_info.json", b'{"nr": 7}')]).as_bytes(),
+        "2": _mail("Newsletter", text="spam", message_id="<m2@x>").as_bytes(),
+    })
+    _run_account(monkeypatch, fake)
+
+    assert fake.created == ['"processed"', '"ignored"']
+    assert ("STORE", "1", "+FLAGS", "(\\Seen)") in fake.calls
+    assert ("MOVE", "1", '"processed"') in fake.calls
+    assert ("STORE", "2", "+FLAGS", "(\\Seen)") in fake.calls
+    assert ("MOVE", "2", '"ignored"') in fake.calls
+    assert ("FETCH", "1", "(BODY.PEEK[])") in fake.calls
+    assert fake.logged_out
+
+    msg = messages.get_message("1st_floor/Bier ist aus/Bier ist aus.txt",
+                               today=date(2026, 11, 15))
+    assert msg.content == "Kein Bier"
+    assert msg.folder == "1st_floor"
+    assert [(a.type, a.data) for a in msg.actions] == [("invoice_info", {"nr": 7})]
+    meta = pyjson.loads(
+        (msg_root / "1st_floor" / "Bier ist aus" / messages.META_FILENAME).read_text())
+    assert (meta["valid_from"], meta["valid_until"]) == ("2026-11-14", "2026-11-15")
+    assert meta["message_id"] == "<m1@x>"
+
+
+def test_process_account_copy_fallback(msg_root, monkeypatch):
+    """Without the MOVE capability mails are copied, flagged \\Deleted and expunged
+    (UID EXPUNGE with UIDPLUS, so other deleted mails in the inbox are not touched)."""
+    fake = FakeIMAP({"5": _mail("1234 Hallo", text="x").as_bytes()},
+                    caps=("IMAP4REV1", "UIDPLUS"))
+    _run_account(monkeypatch, fake)
+    assert ("COPY", "5", '"processed"') in fake.calls
+    assert ("STORE", "5", "+FLAGS", "(\\Deleted)") in fake.calls
+    assert ("EXPUNGE", "5") in fake.calls
+    assert not any(c[0] == "MOVE" for c in fake.calls)
+
+
+def test_process_account_duplicate_message_id(msg_root, monkeypatch):
+    """A mail whose Message-ID was already imported (e.g. the previous move failed) is not
+    saved a second time but still moved to 'processed'."""
+    raw = _mail("1234 Hallo", text="x").as_bytes()
+    _run_account(monkeypatch, FakeIMAP({"1": raw}))
+    fake = FakeIMAP({"9": raw})
+    _run_account(monkeypatch, fake)
+    assert [p.name for p in (msg_root / "1st_floor").iterdir()] == ["Hallo"]
+    assert ("MOVE", "9", '"processed"') in fake.calls
+
+
+def test_process_account_failing_mail_is_ignored(msg_root, monkeypatch):
+    """If importing a mail raises, it is moved to 'ignored' (so it doesn't fail on every
+    poll) and the remaining mails are still processed."""
+    fake = FakeIMAP({"1": b"x", "2": _mail("1234 Ok", text="x").as_bytes()})
+
+    def boom(msg, account, folder_name):
+        if msg.get("Subject") is None:
+            raise RuntimeError("boom")
+        return original(msg, account, folder_name)
+    original = mail_import.import_mail
+    monkeypatch.setattr(mail_import, "import_mail", boom)
+    _run_account(monkeypatch, fake)
+    assert ("MOVE", "1", '"ignored"') in fake.calls
+    assert ("MOVE", "2", '"processed"') in fake.calls
+
+
+def test_connect_uses_ssl_and_login(monkeypatch):
+    """SSL accounts connect via IMAP4_SSL with a timeout and log in with username/password."""
+    created = {}
+
+    class FakeSSL:
+        def __init__(self, host, port, timeout):
+            created.update(host=host, port=port, timeout=timeout)
+
+        def login(self, user, password):
+            created.update(user=user, password=password)
+    monkeypatch.setattr(mail_import.imaplib, "IMAP4_SSL", FakeSSL)
+    mail_import._connect(_account(username="u"))
+    assert created == {"host": "imap.example", "port": 993,
+                       "timeout": mail_import.IMAP_TIMEOUT_SECS, "user": "u", "password": "pw"}
+
+
+def test_poll_once_deletes_expired_and_isolates_accounts(msg_root, monkeypatch):
+    """poll_once deletes expired messages and keeps processing the next account when one
+    account fails (e.g. server unreachable)."""
+    _write_dated_message(msg_root, "acc/old", "2000-01-01", "2000-01-02")
+    seen = []
+
+    def fake_process(account, folder_name):
+        seen.append(folder_name)
+        if folder_name == "a":
+            raise OSError("unreachable")
+    monkeypatch.setattr(mail_import, "process_account", fake_process)
+    cfg = {"mail": {"pin": "1", "accounts": [
+        {"address": "a@x.at", "server": "s", "password": "p"},
+        {"address": "b@x.at", "server": "s", "password": "p"}]}}
+    mail_import.poll_once(cfg)
+    assert seen == ["a", "b"]
+    assert not (msg_root / "acc" / "old").exists()
+
+
+def test_start_background_import_disabled():
+    """No thread is started when the import is disabled or has no accounts."""
+    assert mail_import.start_background_import({}) is None
+    assert mail_import.start_background_import({"mail": {"enabled": True}}) is None
+
+# endregion
 
 
 def test_api_get_invoice_type(monkeypatch):

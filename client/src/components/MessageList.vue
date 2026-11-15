@@ -5,9 +5,11 @@ import { useI18n } from 'vue-i18n'
 
 import Header from './Header.vue';
 import { useApiData } from '@/composables/useApiData';
+import { useMessageTitle } from '@/utils/useMessageTitle';
 
 const { t } = useI18n();
 const route = useRoute();
+const { messageTitle } = useMessageTitle();
 
 // path segments of the current folder ([] = message root)
 const segments = computed(() => {
@@ -60,7 +62,7 @@ const {
             <RouterLink v-for="message in listing.messages" :key="`message:${message.path}`" class="button tile"
                 :to="{ name: 'view_message', params: { msgPath: message.path.split('/') } }">
                 <span class="tile-icon">📄</span>
-                <span class="tile-label">{{ message.name }}</span>
+                <span class="tile-label">{{ messageTitle(message) }}</span>
             </RouterLink>
         </nav>
         <p v-if="!isLoading && !error && !listing.folders.length && !listing.messages.length" class="empty">

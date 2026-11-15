@@ -82,10 +82,10 @@ This document outlines the API endpoints provided by the Flask backend (`server.
 *   **`GET /api/message/list`**
 *   **`GET /api/message/list/<path:folder_path>`**
     *   Lists the direct contents of a message folder (the message root if no folder is given).
-    *   Schema: `{"success": true, "path": str, "folders": [{"path": str, "name": str}], "messages": [{"path": str, "name": str, "type": "txt"|"html", "folder": str, "content": ""}]}`
+    *   Schema: `{"success": true, "path": str, "folders": [{"path": str, "name": str}], "messages": [{"path": str, "name": str, "type": "txt"|"html", "folder": str, "content": "", "actions": [], "valid_from": str|null, "valid_until": str|null}]}`
     *   Unknown folders (or single-message folders) return `{"success": false, "message": ...}`.
 *   **`GET /api/message/<path:message_path>`**
-    *   Retrieves a message including its `content`. `message_path` is the file path relative to the message root (e.g. `schulungen/kassa/Kassa.txt`). `folder` is the category folder the message is listed in.
+    *   Retrieves a message including its `content`. `message_path` is the file path relative to the message root (e.g. `schulungen/kassa/Kassa.txt`). `folder` is the category folder the message is listed in. `actions` is a list of `{"type": str, "data": any}` built from `<type>.json` files in the message folder (known types: `invoice_info`). `valid_from`/`valid_until` (ISO dates or `null`) give the validity range of date-bound messages (also included in the list entries); messages outside it return `success: false`.
 *   **`GET /message/html/<path:file_path>`**
     *   Serves a file below the message root: the HTML message itself (used as `<iframe>` source) and assets it references with relative paths.
 

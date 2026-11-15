@@ -1,14 +1,18 @@
 <script setup>
-import { computed, inject } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 
 import Header from './Header.vue';
+import ModalDialog from './ModalDialog.vue';
+import { messageActions } from '@/messageActions';
 import { useApiData } from '@/composables/useApiData';
+import { useMessageTitle } from '@/utils/useMessageTitle';
 
 const { t } = useI18n();
 const config = inject('config');
 const route = useRoute();
+const { messageTitle } = useMessageTitle();
 
 // path segments of the message file
 const segments = computed(() => {
@@ -35,22 +39,48 @@ const {
 // folder the message is listed in, as route param segments
 const parentFolder = computed(() => message.value?.folder ? message.value.folder.split('/') : []);
 
+// actions of this message that the client knows how to run
+const availableActions = computed(() => (message.value?.actions ?? [])
+    .filter((action) => messageActions[action.type])
+    .map((action) => ({ ...action, def: messageActions[action.type] })));
+
+const dialog = ref({ show: false, title: '', body: '', type: 'info' });
+const showDialog = ({ title, body, type = 'info' }) => {
+    dialog.value = { show: true, title, body, type };
+};
+const closeDialog = () => {
+    dialog.value.show = false;
+};
+
+const runAction = (action) => action.def.run(action.data, { t, showDialog });
+
 </script>
 
 <template>
     <div class="wrapper">
-        <Header :title="message?.name" :loading="isLoading" :error="error" />
+        <Header :title="messageTitle(message)" :loading="isLoading" :error="error" />
         <template v-if="message">
             <RouterLink class="button back-button" :to="{ name: 'list_messages', params: { folder: parentFolder } }">
                 <span class="back-icon">⬅</span>
                 <span>{{ t('message.back') }}</span>
             </RouterLink>
+            <div v-if="availableActions.length" class="actions">
+                <button v-for="action in availableActions" :key="action.type" class="action-button"
+                    @click="runAction(action)">
+                    <font-awesome-icon v-if="action.def.icon" :icon="action.def.icon" />
+                    <span>{{ t(action.def.labelKey) }}</span>
+                </button>
+            </div>
             <div v-if="message.type === 'txt'" class="message-content">
                 <pre class="message-text">{{ message.content }}</pre>
             </div>
             <iframe v-else-if="message.type === 'html'" class="message-content message-iframe"
                 :src="`${config.backendHost}/message/html/${encodePath(message.path.split('/'))}`"></iframe>
         </template>
+        <ModalDialog :show="dialog.show" :title="dialog.title" :type="dialog.type" :buttons="{ ok: true }"
+            @ok="closeDialog" @cancel="closeDialog">
+            <pre class="dialog-body">{{ dialog.body }}</pre>
+        </ModalDialog>
     </div>
 </template>
 
@@ -82,6 +112,34 @@ const parentFolder = computed(() => message.value?.folder ? message.value.folder
     &:active {
         filter: brightness(0.8);
     }
+}
+
+.actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin: 0 0.75rem 0.75rem;
+}
+
+.action-button {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    min-height: 5rem;
+    margin: 0;
+    padding: 1rem 1.5rem;
+    font-size: 1.5rem;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.dialog-body {
+    font-family: inherit;
+    font-size: 1.25rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 60vh;
+    overflow-y: auto;
 }
 
 .back-icon {

@@ -11,13 +11,47 @@ Layout below ``MESSAGEDIR`` (see ``assets/messages/README.md``):
 
 Messages and folders are identified by their path relative to ``MESSAGEDIR``
 (POSIX separators), e.g. ``schulungen/kassa/Kassa.txt`` or ``schulungen/kassa``.
+
+A single-message folder may additionally contain
+
+- ``.message.json`` (hidden metadata, e.g. written by the mail import). Its
+  ``valid_from``/``valid_until`` dates (ISO, inclusive) restrict when the message is shown;
+  expired messages are removed by :func:`delete_expired`.
+- ``<action type>.json`` files for the types in :data:`ACTION_TYPES`. Each one adds an
+  action (button) to the message view; the JSON content is passed to the action.
 """
 
 from dataclasses import dataclass, field
+from datetime import date
+import json
+import logging
 import pathlib
+import re
+import shutil
+import unicodedata
+import uuid
+from typing import Any, cast
+
+logger: logging.Logger = logging.getLogger(__name__)
 
 MESSAGEDIR: pathlib.Path = pathlib.Path("./assets/messages")
 MESSAGE_SUFFIXES: tuple[str, ...] = (".txt", ".html")
+META_FILENAME: str = ".message.json"
+# known action types; an attached/placed "<type>.json" triggers the action.
+# New actions also need an entry in client/src/messageActions.js
+ACTION_TYPES: frozenset[str] = frozenset({"invoice_info"})
+
+_INVALID_NAME_CHARS: re.Pattern[str] = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
+_WINDOWS_RESERVED: frozenset[str] = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)})
+
+
+@dataclass
+class MessageAction:
+    type: str
+    data: Any
 
 
 @dataclass
@@ -28,6 +62,10 @@ class Message:
     content: str = ""
     # folder (category) the message is listed in, "" = message root
     folder: str = ""
+    actions: list[MessageAction] = field(default_factory=list[MessageAction])
+    # validity range of date-bound messages (ISO dates, inclusive), None = unrestricted
+    valid_from: str | None = None
+    valid_until: str | None = None
 
 
 @dataclass
@@ -39,8 +77,8 @@ class MessageFolder:
 @dataclass
 class MessageListing:
     path: str
-    folders: list[MessageFolder] = field(default_factory=list)
-    messages: list[Message] = field(default_factory=list)
+    folders: list[MessageFolder] = field(default_factory=list[MessageFolder])
+    messages: list[Message] = field(default_factory=list[Message])
 
 
 def _sort_key(entry: pathlib.Path) -> str:
@@ -82,26 +120,89 @@ def _rel(path: pathlib.Path) -> str:
     return "" if rel == "." else rel
 
 
+def _owns_folder(file: pathlib.Path) -> bool:
+    """True if ``file`` is the message of a single-message folder (not a loose file)."""
+    parent: pathlib.Path = file.parent
+    return parent != _root() and _is_message_folder(parent)
+
+
 def _listed_in(file: pathlib.Path) -> pathlib.Path:
     """The category folder in which ``file`` shows up in the listing."""
-    parent: pathlib.Path = file.parent
-    if parent != _root() and _is_message_folder(parent):
-        return parent.parent
-    return parent
+    return file.parent.parent if _owns_folder(file) else file.parent
 
 
 def _to_message(file: pathlib.Path, content: str = "") -> Message:
-    return Message(path=_rel(file), name=file.stem, type=file.suffix[1:].lower(),
-                   content=content, folder=_rel(_listed_in(file)))
+    message: Message = Message(path=_rel(file), name=file.stem, type=file.suffix[1:].lower(),
+                               content=content, folder=_rel(_listed_in(file)))
+    if _owns_folder(file):
+        meta: dict[str, Any] = _read_meta(file.parent)
+        valid_from: date | None = _meta_date(meta, "valid_from")
+        valid_until: date | None = _meta_date(meta, "valid_until")
+        message.valid_from = valid_from.isoformat() if valid_from else None
+        message.valid_until = valid_until.isoformat() if valid_until else None
+    return message
 
 
-def list_folder(rel_path: str = "") -> MessageListing:
+def _read_meta(folder: pathlib.Path) -> dict[str, Any]:
+    meta_file: pathlib.Path = folder / META_FILENAME
+    if not meta_file.is_file():
+        return {}
+    try:
+        with open(meta_file, "r", encoding="utf-8") as f:
+            meta: Any = json.load(f)
+    except (OSError, ValueError):
+        logger.warning(f"Unreadable message metadata: {meta_file}", exc_info=True)
+        return {}
+    # JSON object keys are always strings
+    return cast(dict[str, Any], meta) if isinstance(meta, dict) else {}
+
+
+def _meta_date(meta: dict[str, Any], key: str) -> date | None:
+    value: Any = meta.get(key)
+    if not value:
+        return None
+    try:
+        return date.fromisoformat(value)
+    except (TypeError, ValueError):
+        logger.warning(f"Invalid {key} in message metadata: {value!r}")
+        return None
+
+
+def _is_visible(msg_folder: pathlib.Path, today: date) -> bool:
+    """Whether the single-message folder is shown on ``today`` (inclusive date range)."""
+    meta: dict[str, Any] = _read_meta(msg_folder)
+    valid_from: date | None = _meta_date(meta, "valid_from")
+    valid_until: date | None = _meta_date(meta, "valid_until")
+    if valid_from is not None and today < valid_from:
+        return False
+    if valid_until is not None and today > valid_until:
+        return False
+    return True
+
+
+def _read_actions(msg_folder: pathlib.Path) -> list[MessageAction]:
+    actions: list[MessageAction] = []
+    for action_type in sorted(ACTION_TYPES):
+        action_file: pathlib.Path = msg_folder / f"{action_type}.json"
+        if not action_file.is_file():
+            continue
+        try:
+            with open(action_file, "r", encoding="utf-8") as f:
+                actions.append(MessageAction(type=action_type, data=json.load(f)))
+        except (OSError, ValueError):
+            logger.warning(f"Skipping unreadable action file {action_file}", exc_info=True)
+    return actions
+
+
+def list_folder(rel_path: str = "", today: date | None = None) -> MessageListing:
     """
     List the direct contents of a category folder (``""`` = message root).
+    Date-bound messages outside their validity range (relative to ``today``) are hidden.
 
     Raises FileNotFoundError if the folder does not exist, lies outside the
     message root or is a single-message folder.
     """
+    today = today or date.today()
     folder: pathlib.Path = _resolve(rel_path)
     if not folder.is_dir() or (rel_path and _is_message_folder(folder)):
         raise FileNotFoundError(rel_path)
@@ -110,7 +211,7 @@ def list_folder(rel_path: str = "") -> MessageListing:
     for sub in _subfolders(folder):
         if _subfolders(sub):
             listing.folders.append(MessageFolder(path=_rel(sub), name=sub.name))
-        elif files := _message_files(sub):
+        elif (files := _message_files(sub)) and _is_visible(sub, today):
             listing.messages.append(_to_message(files[0]))
         # empty folders (or folders with only assets) are skipped
 
@@ -119,14 +220,115 @@ def list_folder(rel_path: str = "") -> MessageListing:
     return listing
 
 
-def get_message(rel_path: str) -> Message:
+def get_message(rel_path: str, today: date | None = None) -> Message:
     """
     Return the message file at ``rel_path`` (relative to the message root)
-    including its content.
+    including its content and actions.
+
+    Raises FileNotFoundError if it does not exist or is not shown on ``today``.
     """
+    today = today or date.today()
     file: pathlib.Path = _resolve(rel_path)
     if not file.is_file() or file.suffix.lower() not in MESSAGE_SUFFIXES:
         raise FileNotFoundError(rel_path)
+    owns_folder: bool = _owns_folder(file)
+    if owns_folder and not _is_visible(file.parent, today):
+        raise FileNotFoundError(rel_path)
     with open(file, "r", encoding="utf-8") as f:
         content: str = f.read()
-    return _to_message(file, content)
+    message: Message = _to_message(file, content)
+    if owns_folder:
+        message.actions = _read_actions(file.parent)
+    return message
+
+
+def sanitize_name(text: str, fallback: str = "Nachricht", max_len: int = 80) -> str:
+    """Turn arbitrary text into a safe file/folder name (Windows rules, not hidden)."""
+    name: str = unicodedata.normalize("NFC", text)
+    # whitespace (tabs, folded header newlines) first, so it becomes spaces rather than "_"
+    name = " ".join(name.split())
+    name = _INVALID_NAME_CHARS.sub("_", name)
+    name = name[:max_len].strip(" .")
+    if not name:
+        return fallback
+    if name.split(".")[0].upper() in _WINDOWS_RESERVED:
+        name = f"_{name}"
+    return name
+
+
+def _unique_name(parent: pathlib.Path, name: str) -> str:
+    """``name`` or ``name (2)``, ``name (3)``, ... not yet used in ``parent`` (case-insensitive)."""
+    taken: set[str] = {e.name.casefold() for e in parent.iterdir()} if parent.is_dir() else set()
+    candidate: str = name
+    counter = 2
+    while candidate.casefold() in taken:
+        candidate = f"{name} ({counter})"
+        counter += 1
+    return candidate
+
+
+def create_message(parent_rel: str, name: str, content: str,
+                   meta: dict[str, Any] | None = None,
+                   attachments: dict[str, bytes] | None = None) -> str:
+    """
+    Create a single-message folder ``<parent_rel>/<name>/`` with ``<name>.txt``,
+    the metadata file and ``attachments`` (file name -> bytes).
+    ``name`` is sanitized and made unique. The folder is written under a hidden temporary
+    name and renamed at the end, so a half-written message is never listed.
+
+    Returns the path of the message file relative to the message root.
+    """
+    parent: pathlib.Path = _resolve(parent_rel)
+    parent.mkdir(parents=True, exist_ok=True)
+    safe_name: str = sanitize_name(name)
+    tmp_folder: pathlib.Path = parent / f".tmp-{uuid.uuid4().hex}"
+    tmp_folder.mkdir()
+    try:
+        (tmp_folder / f"{safe_name}.txt").write_text(content, encoding="utf-8")
+        if meta is not None:
+            (tmp_folder / META_FILENAME).write_text(
+                json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        for file_name, data in (attachments or {}).items():
+            (tmp_folder / sanitize_name(file_name)).write_bytes(data)
+        target: pathlib.Path = parent / _unique_name(parent, safe_name)
+        tmp_folder.rename(target)
+    except BaseException:
+        shutil.rmtree(tmp_folder, ignore_errors=True)
+        raise
+    return _rel(target / f"{safe_name}.txt")
+
+
+def find_by_message_id(parent_rel: str, message_id: str) -> bool:
+    """Whether a message folder directly below ``parent_rel`` has this mail Message-ID."""
+    if not message_id:
+        return False
+    try:
+        parent: pathlib.Path = _resolve(parent_rel)
+    except FileNotFoundError:
+        return False
+    if not parent.is_dir():
+        return False
+    return any(_read_meta(sub).get("message_id") == message_id
+               for sub in parent.iterdir() if sub.is_dir())
+
+
+def delete_expired(today: date | None = None) -> int:
+    """
+    Delete all single-message folders whose ``valid_until`` lies before ``today``.
+    Returns the number of deleted messages.
+    """
+    today = today or date.today()
+    root: pathlib.Path = _root()
+    if not root.is_dir():
+        return 0
+    deleted = 0
+    for meta_file in list(root.rglob(META_FILENAME)):
+        folder: pathlib.Path = meta_file.parent
+        valid_until: date | None = _meta_date(_read_meta(folder), "valid_until")
+        if (valid_until is None or valid_until >= today or folder == root
+                or not folder.resolve().is_relative_to(root) or _subfolders(folder)):
+            continue
+        logger.info(f"Deleting expired message {_rel(folder)} (valid until {valid_until})")
+        shutil.rmtree(folder)
+        deleted += 1
+    return deleted

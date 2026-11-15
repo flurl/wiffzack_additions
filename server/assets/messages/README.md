@@ -79,4 +79,43 @@ subfolder or add at least one subfolder.
 
 ---
 
+---
+
+### 4. Messages by Email
+
+The server can check IMAP mailboxes (config section `[mail]`, accounts in
+`~/.wiffzack_additions/config.toml`). Every mail in the inbox is handled, read or not:
+
+- **Subject format:** `PIN [YYYY-MM-DD] SUBJECT`, e.g. `4711 Bier ist aus` or
+  `4711 2026-12-24 Weihnachtsfeier`. The subject must start with the configured PIN.
+- The mail body (plain text; HTML-only mails are converted to text) becomes a message
+  named after `SUBJECT`. It goes into the account's folder: the part of the address before
+  the `@` (`1st_floor@example.org` → `1st_floor/`). If two accounts share that part,
+  their full addresses are used instead. A `folder` setting in the account config overrides
+  the name.
+- **With a date** the message is only shown on that day and the day after; afterwards it
+  is deleted automatically.
+- Handled mails are marked as read and moved to the IMAP folder `processed`. Mails without
+  the PIN (or with an invalid date) are moved to `ignored`.
+
+Each imported mail gets its own message folder, which also holds a hidden `.message.json`
+with metadata (sender, Message-ID, validity dates). You can add such a file to manually
+created message folders too, e.g. `{"valid_from": "2026-12-24", "valid_until": "2026-12-25"}`.
+
+---
+
+### 5. Actions (Trigger Files)
+
+A message folder containing `<action>.json` gets a button in the message view; the JSON
+content is passed to the action. For mails, attach the file to the mail. Known actions:
+
+| File                | Button          | Action                                  |
+|---------------------|-----------------|-----------------------------------------|
+| `invoice_info.json` | Rechnungsinfo   | for now: shows the JSON in a dialog     |
+
+Other JSON attachments are ignored. New actions are added in `server/lib/messages.py`
+(`ACTION_TYPES`) and `client/src/messageActions.js`.
+
+---
+
 After creating the necessary folder and file(s), the server should automatically pick up the new message.

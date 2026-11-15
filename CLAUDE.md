@@ -26,7 +26,8 @@ Production runs on **Windows** (see `tools/*.cmd`, `tools/*.ps1`, `menu_button/l
 - `server/wiffzack/types.py` — `DBResult` (`list[tuple] | None`), `Article`, `StorageModifier`
 - `server/lib/config.py` — TOML config loader; merges base config with `~/.wiffzack_additions/config.toml`
 - `server/lib/checklist.py` — checklist dataclasses + functions taking a `DatabaseConnection` (call with `get_db().connection`)
-- `server/lib/messages.py` — file-based messages below `server/assets/messages/`: leaf folders are single messages, folders with subfolders are categories (see `assets/messages/README.md`)
+- `server/lib/messages.py` — file-based messages below `server/assets/messages/`: leaf folders are single messages, folders with subfolders are categories (see `assets/messages/README.md`); `.message.json` metadata (date-bound validity) and `<type>.json` action files (`ACTION_TYPES`)
+- `server/lib/mail_import.py` — polls IMAP accounts (`[mail]` config) and saves mails whose subject is `PIN [YYYY-MM-DD] SUBJECT` as messages in a per-account folder; runs as a daemon thread started in `server.py`'s `__main__` (a separate process would be killed by `watchdog.cmd`'s `taskkill /IM python.exe`). Manual run: `python -m lib.mail_import --once`
 - `server/print_service.py` — standalone invoice renderer (ESC/POS or HTML) using `step` templates from `server/print_templates/` and `lib/EscPos/EscPosHTMLParser.py`
 
 ### Key Frontend Files
@@ -83,7 +84,7 @@ The working directory **must** be `server/`: `logging.conf`, `logs/`, `assets/`,
 Base config: `server/config.toml`
 User override: `~/.wiffzack_additions/config.toml` (recursively merged, takes precedence)
 
-Key sections: `[database]`, `[server]` (`host`, `port`, `debug`, `init_stock_directory`), `[alarm]` (`url` with `{location}` placeholder), `[checklist]` (`expiry_mins`), `[terminal_config.<name>]`
+Key sections: `[database]`, `[server]` (`host`, `port`, `debug`, `init_stock_directory`), `[alarm]` (`url` with `{location}` placeholder), `[checklist]` (`expiry_mins`), `[mail]` (`enabled`, `poll_interval_secs`, `pin`, `processed_folder`, `ignored_folder`, `[[mail.accounts]]` — put accounts/passwords in the user config; TOML lists are replaced, not merged), `[terminal_config.<name>]`
 
 ### Client (runtime)
 

@@ -11,6 +11,7 @@ import json  # Add this import
 import random  # Add this import
 import urllib.error
 import csv
+import os
 
 from flask import Flask, jsonify, make_response, render_template, request, send_from_directory, g
 from flask.wrappers import Response
@@ -21,6 +22,7 @@ from wiffzack.types import Article, StorageModifier, DBResult
 import lib.messages as messages
 from lib.config import ConfigLoader
 import lib.checklist as checklist
+import lib.mail_import as mail_import
 
 config_loader = ConfigLoader()
 config: dict[str, Any] = config_loader.config
@@ -892,6 +894,10 @@ if __name__ == '__main__':
     server_host: str = config.get("server", {}).get("host", "0.0.0.0")
     server_port: int = config.get("server", {}).get("port", 5000)
     debug_mode: bool = config.get("server", {}).get("debug", False)
+
+    # with debug the reloader runs this twice: only poll in the serving child process
+    if not debug_mode or os.environ.get("WERKZEUG_RUN_MAIN") == "true":
+        mail_import.start_background_import(config)
 
     logger.info(
         f"Running Flask app on {server_host}:{server_port} with debug={debug_mode}")

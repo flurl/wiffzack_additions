@@ -23,6 +23,29 @@ url = "http://192.168.202.1/alarm_trigger.php?location={location}"
 expiry_mins = 30
 
 
+[mail]
+# import messages from IMAP accounts (see lib/mail_import.py)
+enabled = false
+poll_interval_secs = 300
+# default PIN every subject must start with, can be overridden per account
+pin = ""
+# IMAP folders for handled mails (created if missing; some servers need e.g. "INBOX.processed")
+processed_folder = "processed"
+ignored_folder = "ignored"
+# Define accounts in ~/.wiffzack_additions/config.toml (credentials!). Lists are not merged:
+# the user config's accounts replace the ones defined here.
+# [[mail.accounts]]
+# address = "1st_floor@example.org"   # message folder: "1st_floor"
+# server = "mail.example.org"
+# port = 993
+# ssl = true                  # false = STARTTLS (default port 143)
+# username = "..."            # optional, defaults to address
+# password = "..."
+# pin = "..."                 # optional, overrides [mail].pin
+# folder = "..."              # optional, overrides the message folder name
+# inbox = "INBOX"             # optional, folder to read from (INBOX exists on every server)
+
+
 [terminal_config]
 
 [terminal_config.lager]
