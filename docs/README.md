@@ -18,7 +18,7 @@ The Web Client is a Vue.js single-page application that provides the primary use
         ```
 3.  **Configuration:**
     *   The client's primary configuration is for the backend API host.
-    *   By default, it uses `http://localhost:5000` as defined in `client/src/config.default.js`.
+    *   By default, it uses port 5000 on the host that served the page (e.g. `http://10.0.0.5:5000` when opened from the LAN), as defined in `client/src/config.default.js`.
     *   To override this, create a `config.json` file in the `client/public/` directory (this file will be fetched by the client at runtime). Example `client/public/config.json`:
         ```json
         {

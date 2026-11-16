@@ -36,7 +36,7 @@ Production runs on **Windows** (see `tools/*.cmd`, `tools/*.ps1`, `menu_button/l
 - `client/src/router/index.js` — All routes (memory history mode for kiosk)
 - `client/src/composables/` — `useApiData` (generic GET + loading/error), `useStorageData`, `useChecklist`
 - `client/src/components/Storage.vue` — main storage screen; behaviour depends on `mode` route param
-- `client/src/config.default.js` — Default backend host (`http://localhost:5000`)
+- `client/src/config.default.js` — Default backend host (port 5000 on the host that served the page)
 
 ## Commands
 
@@ -88,7 +88,7 @@ Key sections: `[database]`, `[server]` (`host`, `port`, `debug`, `init_stock_dir
 
 ### Client (runtime)
 
-Default API host defined in `client/src/config.default.js`.
+Default API host defined in `client/src/config.default.js`: `<page protocol>//<page hostname>:5000`, so LAN clients work without extra config.
 Override at runtime by creating `client/public/config.json`:
 ```json
 { "backendHost": "http://your-server-ip:5000" }

@@ -83,7 +83,7 @@ npm run preview
 
 ## Configuration
 
-- Default configuration: [`src/config.default.js`](src/config.default.js)
+- Default configuration: [`src/config.default.js`](src/config.default.js) — API on port 5000 of the host that served the page
 - To override, create `public/config.json`. It will be merged with the defaults at runtime.
 
 Example `public/config.json`:
