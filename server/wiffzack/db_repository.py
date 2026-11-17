@@ -2,8 +2,8 @@ from collections.abc import Iterable
 import logging
 from typing import Any, LiteralString, cast
 
-from .types import Article, StorageModifier, DBResult
-from .db_connection import DatabaseConnection
+from .types import AddressValues, Article, StorageModifier, DBResult, WriteResult
+from .db_connection import DatabaseConnection, render_query
 
 logger = logging.getLogger(__name__)
 
@@ -59,31 +59,31 @@ class DatabaseRepository:
 
             # check if the lagerdetail (=lagerstand) already exists
             # if not, create it
-            query: LiteralString = """select count(*) from lager_details 
+            query = """select count(*) from lager_details 
                 where lager_detail_lager = %s and 
                 lager_detail_artikel = %s"""
-            result: list[tuple[Any, ...]] | None = self.db.execute_query(
+            result = self.db.execute_query(
                 query, (storage_id, storage_article_id))
             if result is None or len(result) == 0:
                 raise LookupError(f"Error for query {query}.")
             count: int = result[0][0]
             if count == 0:
-                query: LiteralString = f"""exec insert_lagerdetail %s, %s, %s, %s, %s"""
+                query = f"""exec insert_lagerdetail %s, %s, %s, %s, %s"""
                 self.execute_query(
-                    query, (storage_id, storage_article_id, 0, 0, 0))  # type: ignore
+                    query, (storage_id, storage_article_id, 0, 0, 0))
 
             # if we set the absolute value, first set the stock value to 0
             if absolute:
-                query: LiteralString = f"""update lager_details set lager_detail_istStand = 0 where lager_detail_lager = %s and lager_detail_artikel = %s"""
+                query = f"""update lager_details set lager_detail_istStand = 0 where lager_detail_lager = %s and lager_detail_artikel = %s"""
                 self.db.execute_query(query, (storage_id, storage_article_id))
 
-            query: LiteralString = """
+            query = """
                 select lager_einheit_multiplizierer from lager_einheiten, lager_artikel
                 where 1=1
                 and lager_einheit_id = lager_artikel_einheit
                 and lager_artikel_lagerartikel = %s
             """
-            result: list[tuple[Any, ...]] | None = self.db.execute_query(
+            result = self.db.execute_query(
                 query,  (storage_article_id, ))
             if result is None or len(result) == 0:
                 raise LookupError(
@@ -93,7 +93,7 @@ class DatabaseRepository:
             logger.debug(
                 f"Unit modifier for storage_article_id {storage_article_id}: {unit_modifier}")
 
-            query: LiteralString = f"""exec lager_update_stand %s, %s, %s"""
+            query = f"""exec lager_update_stand %s, %s, %s"""
             self.db.execute_query(
                 query,  (article.id, storage_id, amount * unit_modifier))
         except Exception:
@@ -342,7 +342,7 @@ class DatabaseRepository:
             {' and rechnung_kellnerKurzName = %s' if waiter is not None else ''}
             {' and rechnung_typ = %s' if invoice_type is not None else ''}
             order by rechnung_dt_erstellung desc
-        """  # type: ignore
+        """
         params: list[str | int] = []
         if waiter is not None:
             params.append(waiter)
@@ -404,3 +404,79 @@ class DatabaseRepository:
         """
         rows: DBResult = self.db.execute_query(query)
         return rows
+
+    """********************
+    ** ADDRESSES
+    ********************"""
+
+    def get_address(self, address_id: int) -> AddressValues | None:
+        query: LiteralString = """
+            select adresse_firma, adresse_vorname, adresse_nachname,
+                adresse_strasse, adresse_plz, adresse_ort
+            from adressen_basis
+            where adresse_id = %s
+        """
+        rows: DBResult = self.db.execute_query(query, (address_id,))
+        if not rows:
+            return None
+        return AddressValues(*(str(v) if v is not None else "" for v in rows[0]))
+
+    def insert_address(self, address: AddressValues, *, dry_run: bool) -> WriteResult:
+        """
+        Insert a guest address (flags as in tools/createAddressUI.py) and return its new
+        adresse_id. With ``dry_run`` nothing is sent to the database; the statement is only
+        logged and returned.
+        """
+        # SCOPE_IDENTITY instead of OUTPUT INSERTED: also works if the table has triggers
+        query: LiteralString = """
+            SET NOCOUNT ON;
+            INSERT INTO adressen_basis
+                (adresse_firma, adresse_vorname, adresse_nachname,
+                adresse_strasse, adresse_plz, adresse_ort,
+                adresse_ist_stammgast, adresse_ist_lieferant, adresse_ist_gast,
+                adresse_dt_erstellung)
+            VALUES (%s, %s, %s, %s, %s, %s, 0, 0, 1, GETDATE());
+            SELECT CAST(SCOPE_IDENTITY() AS int);
+        """
+        params: tuple[str, ...] = tuple(address)
+        statements: list[str] = [render_query(query, params)]
+        if dry_run:
+            self.db.execute_write(query, params, dry_run=True)
+            return WriteResult(statements=statements, executed=False)
+        try:
+            rows: DBResult = self.db.execute_write(query, params, dry_run=False)
+            if not rows or rows[0][0] is None:
+                raise LookupError("Inserted address, but got no new adresse_id")
+            new_id = int(rows[0][0])
+        except Exception:
+            self.rollback()
+            logger.error(f"Error inserting address {address}", exc_info=True)
+            raise
+        self.commit()
+        return WriteResult(statements=statements, executed=True, new_id=new_id)
+
+    def update_address(self, address_id: int, address: AddressValues, *,
+                       dry_run: bool) -> WriteResult:
+        """
+        Overwrite the maintained fields of address ``address_id``. With ``dry_run`` nothing is
+        sent to the database; the statement is only logged and returned.
+        """
+        query: LiteralString = """
+            UPDATE adressen_basis
+            SET adresse_firma = %s, adresse_vorname = %s, adresse_nachname = %s,
+                adresse_strasse = %s, adresse_plz = %s, adresse_ort = %s
+            WHERE adresse_id = %s
+        """
+        params: tuple[str | int, ...] = (*address, address_id)
+        statements: list[str] = [render_query(query, params)]
+        if dry_run:
+            self.db.execute_write(query, params, dry_run=True)
+            return WriteResult(statements=statements, executed=False)
+        try:
+            self.db.execute_write(query, params, dry_run=False)
+        except Exception:
+            self.rollback()
+            logger.error(f"Error updating address {address_id} to {address}", exc_info=True)
+            raise
+        self.commit()
+        return WriteResult(statements=statements, executed=True)

@@ -9,7 +9,8 @@ username = "wiffzack"
 password = "wiffzack"
 
 [server]
-host = "localhost"
+#host = "localhost"
+host = "0.0.0.0"
 port = 5000
 debug = false
 init_stock_directory = "assets/init/"
@@ -44,6 +45,18 @@ ignored_folder = "ignored"
 # pin = "..."                 # optional, overrides [mail].pin
 # folder = "..."              # optional, overrides the message folder name
 # inbox = "INBOX"             # optional, folder to read from (INBOX exists on every server)
+# smtp_server = "..."         # optional, for sending notifications; defaults to server
+# smtp_port = 465             # optional, default 465 (smtp_ssl) or 587 (STARTTLS)
+# smtp_ssl = true             # optional, false = STARTTLS
+
+
+[address_sync]
+# Transfer invoice addresses (invoice_info.json -> invoice_data.address) to adressen_basis.
+# Must be set to true explicitly before anything is written to the database; until then the
+# statements are only logged and the summary mail is marked as test.
+write_enabled = false
+# summary mails after each transfer, sent via the mail account the invoice came in with
+notify_recipients = []
 
 
 [terminal_config]

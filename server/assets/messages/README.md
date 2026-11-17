@@ -111,7 +111,7 @@ content is passed to the action. For mails, attach the file to the mail. Known a
 
 | File                | Button          | Action                                  |
 |---------------------|-----------------|-----------------------------------------|
-| `invoice_info.json` | Rechnungsinfo   | for now: shows the JSON in a dialog     |
+| `invoice_info.json` | Rechnungsinfo   | shows event, invoice address (or organizer) and items; if `invoice_data.address` exists, offers to transfer it to Wiffzack (`adressen_basis`, see `[address_sync]` config) |
 
 Other JSON attachments are ignored. New actions are added in `server/lib/messages.py`
 (`ACTION_TYPES`) and `client/src/messageActions.js`.

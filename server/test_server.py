@@ -13,7 +13,21 @@ import server
 from datetime import date
 from email.message import EmailMessage
 
-from lib import messages, checklist, mail_import
+import pymssql
+
+from lib import messages, checklist, mail_import, address_sync
+from wiffzack.db_connection import DatabaseConnection, render_query
+from wiffzack.db_repository import DatabaseRepository
+from wiffzack.types import AddressValues
+
+
+@pytest.fixture(autouse=True)
+def no_real_database(monkeypatch):
+    """Safety net for every test: opening a real database connection fails, so no test can
+    ever read from or write to the Wiffzack database."""
+    def refuse(*args, **kwargs):
+        raise AssertionError("Tests must not connect to the real database")
+    monkeypatch.setattr("wiffzack.db_connection.pymssql.connect", refuse)
 
 # Test mk_response returns JSON when Accept header is application/json
 
@@ -384,7 +398,7 @@ def test_api_send_message_includes_actions(monkeypatch):
         actions=[messages.MessageAction(type="invoice_info", data={"a": 1})]))
     with server.app.test_client() as client:
         msg = client.get("/api/message/x/n.txt").get_json()["data"]["message"]
-        assert msg["actions"] == [{"type": "invoice_info", "data": {"a": 1}}]
+        assert msg["actions"] == [{"type": "invoice_info", "data": {"a": 1}, "state": {}}]
 
 
 def test_sanitize_name():
@@ -657,6 +671,343 @@ def test_start_background_import_disabled():
     """No thread is started when the import is disabled or has no accounts."""
     assert mail_import.start_background_import({}) is None
     assert mail_import.start_background_import({"mail": {"enabled": True}}) is None
+
+# endregion
+
+
+# region Address sync (invoice address -> adressen_basis)
+
+
+class FakeCursor:
+    """Stands in for the pymssql cursor: records statements, answers SELECTs from `rows`."""
+
+    def __init__(self, select_rows=None, insert_id=123):
+        self.select_rows = select_rows if select_rows is not None else []
+        self.insert_id = insert_id
+        self.executed = []
+        self._last = None
+
+    def execute(self, query, params=()):
+        self.executed.append((" ".join(query.split()), tuple(params)))
+        self._last = query.strip().upper()
+
+    def fetchall(self):
+        if self._last.startswith("SELECT"):
+            return self.select_rows
+        if self._last.startswith("SET NOCOUNT ON"):
+            return [(self.insert_id,)]
+        raise pymssql.OperationalError("no resultset")
+
+    def writes(self):
+        return [q for q, _ in self.executed if not q.upper().startswith("SELECT")]
+
+
+def _repo(cursor):
+    conn = DatabaseConnection()
+    conn.cursor = cursor
+    conn.connection = MagicMock()
+    return DatabaseRepository(conn), conn.connection
+
+
+SYNC_ACCOUNT = "1st_floor@example.org"
+
+
+def _sync_cfg(write_enabled=False, recipients=("office@example.org",)):
+    return {"address_sync": {"write_enabled": write_enabled,
+                             "notify_recipients": list(recipients)},
+            "mail": {"accounts": [{"address": SYNC_ACCOUNT, "server": "imap.x",
+                                   "password": "pw"}]}}
+
+
+def _invoice_message(address, name="Rechnungsinfo"):
+    data = {"date": "So. 15.11.2026", "time": "23:00", "event": "blonde",
+            "invoice_data": {"items": []}}
+    if address is not None:
+        data["invoice_data"]["address"] = address
+    return messages.create_message(
+        "1st_floor", name, "body",
+        {"account": SYNC_ACCOUNT, "from": "it@example.org"},
+        {"invoice_info.json": pyjson.dumps(data).encode()})
+
+
+ADDRESS = {"wz_id": "47", "name": "Musterverein für Testkultur", "first_name": "Max",
+           "last_name": "Mustermann", "street": "Teststraße 2", "zip": "1234",
+           "city": "Musterstadt"}
+DB_ROW = ("Musterverein für Testkultur", "Max", "Mustermann", "Teststraße 1", "1234",
+          "Musterstadt")
+
+
+@pytest.fixture
+def sent_mails(monkeypatch):
+    """Captures mails instead of sending them."""
+    mails = []
+    monkeypatch.setattr(mail_import, "send_mail", lambda account, recipients, subject, body:
+                        mails.append({"from": account.address, "to": recipients,
+                                      "subject": subject, "body": body}))
+    return mails
+
+
+def test_render_query():
+    """render_query shows parameters as SQL literals (quotes escaped, NULL), and a value that
+    itself contains %s is not substituted again."""
+    assert render_query("UPDATE t SET a = %s,\n b = %s WHERE id = %s",
+                        ("O'Brien", None, 5)) == "UPDATE t SET a = 'O''Brien', b = NULL WHERE id = 5"
+    assert render_query("x = %s AND y = %s", ("%s", "z")) == "x = '%s' AND y = 'z'"
+
+
+def test_execute_write_dry_run_sends_nothing(caplog):
+    """In dry-run mode execute_write only logs the statement and never touches the cursor."""
+    conn = DatabaseConnection()
+    conn.cursor = MagicMock()
+    with caplog.at_level("INFO"):
+        assert conn.execute_write("DELETE FROM x WHERE id = %s", (1,), dry_run=True) is None
+    conn.cursor.execute.assert_not_called()
+    assert "DRY-RUN, not executed: DELETE FROM x WHERE id = 1" in caplog.text
+
+
+def test_repository_address_writes_dry_run():
+    """insert_address/update_address with dry_run send nothing to the database and don't
+    commit, but return the statement that would run."""
+    cursor = FakeCursor()
+    repo, connection = _repo(cursor)
+    insert = repo.insert_address(AddressValues(*DB_ROW), dry_run=True)
+    update = repo.update_address(47, AddressValues(*DB_ROW), dry_run=True)
+    assert cursor.executed == []
+    connection.commit.assert_not_called()
+    assert (insert.executed, insert.new_id) == (False, None)
+    assert "INSERT INTO adressen_basis" in insert.statements[0]
+    assert "'Teststraße 1'" in insert.statements[0]
+    assert update.statements[0].endswith("WHERE adresse_id = 47")
+
+
+def test_repository_address_writes_enabled():
+    """With writes enabled the insert returns SCOPE_IDENTITY as new id and commits; the update
+    passes the values and the id as parameters (no string formatting) and commits."""
+    cursor = FakeCursor(insert_id=815)
+    repo, connection = _repo(cursor)
+    insert = repo.insert_address(AddressValues(*DB_ROW), dry_run=False)
+    assert (insert.executed, insert.new_id) == (True, 815)
+    assert cursor.executed[0][1] == DB_ROW
+    repo.update_address(47, AddressValues(*DB_ROW), dry_run=False)
+    assert cursor.executed[1][1] == (*DB_ROW, 47)
+    assert connection.commit.call_count == 2
+
+
+def test_repository_address_write_error_rolls_back():
+    """A failing write is rolled back and re-raised, nothing is committed."""
+    repo, connection = _repo(MagicMock())
+    repo.db.cursor.execute.side_effect = RuntimeError("db down")
+    with pytest.raises(RuntimeError):
+        repo.update_address(47, AddressValues(*DB_ROW), dry_run=False)
+    connection.rollback.assert_called_once()
+    connection.commit.assert_not_called()
+
+
+def test_address_sync_write_enabled_needs_explicit_true():
+    """Writes need write_enabled = true (boolean); missing section, false or the string "true"
+    keep the dry-run mode."""
+    assert address_sync.write_enabled({}) is False
+    assert address_sync.write_enabled({"address_sync": {"write_enabled": "true"}}) is False
+    assert address_sync.write_enabled({"address_sync": {"write_enabled": False}}) is False
+    assert address_sync.write_enabled({"address_sync": {"write_enabled": True}}) is True
+
+
+def test_address_sync_plan_update(msg_root):
+    """With a wz_id the preview reads the record and lists only the changed fields
+    (old -> new); an identical record yields action "none"."""
+    rel = _invoice_message(ADDRESS)
+    repo, _ = _repo(FakeCursor(select_rows=[DB_ROW]))
+    plan = address_sync.plan_sync(repo, rel, _sync_cfg())
+    assert (plan.action, plan.wz_id, plan.write_enabled) == ("update", 47, False)
+    assert [(c.field, c.old, c.new) for c in plan.changes] == [
+        ("street", "Teststraße 1", "Teststraße 2")]
+
+    same = dict(ADDRESS, street="Teststraße 1")
+    rel2 = _invoice_message(same, name="Gleich")
+    assert address_sync.plan_sync(repo, rel2, _sync_cfg()).action == "none"
+
+
+def test_address_sync_plan_empty_fields_overwrite(msg_root):
+    """Empty or missing fields overwrite existing values with "" (agreed behaviour)."""
+    address = {k: v for k, v in ADDRESS.items() if k != "city"} | {"street": ""}
+    rel = _invoice_message(address)
+    repo, _ = _repo(FakeCursor(select_rows=[DB_ROW]))
+    plan = address_sync.plan_sync(repo, rel, _sync_cfg())
+    assert [(c.field, c.new) for c in plan.changes] == [("street", ""), ("city", "")]
+
+
+def test_address_sync_plan_insert(msg_root):
+    """Without (or with an empty) wz_id the preview is an insert of all fields, without any
+    database access."""
+    rel = _invoice_message(dict(ADDRESS, wz_id=""))
+    cursor = FakeCursor()
+    repo, _ = _repo(cursor)
+    plan = address_sync.plan_sync(repo, rel, _sync_cfg())
+    assert plan.action == "insert" and plan.wz_id is None
+    assert [(c.field, c.old) for c in plan.changes][:2] == [("name", None), ("first_name", None)]
+    assert cursor.executed == []
+
+
+def test_address_sync_plan_errors(msg_root):
+    """Errors: no address object, unknown or invalid wz_id, values exceeding the column
+    length (adresse_plz is varchar(10)), and no name at all."""
+    repo, _ = _repo(FakeCursor(select_rows=[]))
+    cfg = _sync_cfg()
+
+    def codes(address, name):
+        plan = address_sync.plan_sync(repo, _invoice_message(address, name=name), cfg)
+        assert plan.action == "error"
+        return [(e.code, e.params) for e in plan.errors]
+
+    assert codes(None, "a") == [("no_address", {})]
+    assert codes(ADDRESS, "b") == [("not_found", {"wz_id": 47})]
+    assert codes(dict(ADDRESS, wz_id="abc"), "c") == [("invalid_wz_id", {"wz_id": "abc"})]
+    assert codes(dict(ADDRESS, wz_id="", zip="12345678901"), "d") == [
+        ("too_long", {"field": "zip", "max": 10})]
+    assert codes({"wz_id": "", "street": "x"}, "e") == [("no_name", {})]
+
+
+def test_address_sync_execute_dry_run(msg_root, sent_mails):
+    """By default (write_enabled false) executing writes nothing, doesn't mark the message as
+    transferred, and sends a test-marked summary mail with the wz_id and the change."""
+    rel = _invoice_message(ADDRESS)
+    cursor = FakeCursor(select_rows=[DB_ROW])
+    repo, connection = _repo(cursor)
+    result = address_sync.execute_sync(repo, rel, _sync_cfg())
+
+    assert (result.success, result.action, result.wz_id, result.executed) == (
+        True, "update", 47, False)
+    assert cursor.writes() == []
+    connection.commit.assert_not_called()
+    assert messages.get_message(rel).actions[0].state == {}
+    assert result.mail_sent is True
+    mail = sent_mails[0]
+    assert mail["from"] == SYNC_ACCOUNT and mail["to"] == ["office@example.org"]
+    assert mail["subject"].startswith("[TESTMODUS] Wiffzack-Adresse aktualisiert: wz_id 47")
+    assert 'Straße: "Teststraße 1" -> "Teststraße 2"' in mail["body"]
+    assert "Würde ausführen:" in mail["body"] and "WHERE adresse_id = 47" in mail["body"]
+
+
+def test_address_sync_execute_insert_enabled(msg_root, sent_mails):
+    """With writes enabled an insert stores the new wz_id in the message's action state;
+    a second execution is refused as "done" without writing again (no duplicates)."""
+    rel = _invoice_message(dict(ADDRESS, wz_id=None))
+    cursor = FakeCursor(insert_id=815)
+    repo, connection = _repo(cursor)
+    result = address_sync.execute_sync(repo, rel, _sync_cfg(write_enabled=True))
+    assert (result.success, result.action, result.wz_id, result.executed) == (
+        True, "insert", 815, True)
+    assert len(cursor.writes()) == 1
+    state = messages.get_message(rel).actions[0].state
+    assert state["address_transfer"]["wz_id"] == 815
+    assert sent_mails[0]["subject"] == (
+        "Wiffzack-Adresse angelegt: wz_id 815 – Musterverein für Testkultur")
+
+    again = address_sync.execute_sync(repo, rel, _sync_cfg(write_enabled=True))
+    assert (again.action, again.wz_id, again.executed) == ("done", 815, False)
+    assert len(cursor.writes()) == 1
+    assert len(sent_mails) == 1
+
+
+def test_address_sync_execute_error_mail(msg_root, sent_mails):
+    """An unknown wz_id aborts without writing and the summary mail reports the error."""
+    rel = _invoice_message(dict(ADDRESS, wz_id="999"))
+    cursor = FakeCursor(select_rows=[])
+    repo, _ = _repo(cursor)
+    result = address_sync.execute_sync(repo, rel, _sync_cfg(write_enabled=True))
+    assert result.success is False and result.errors[0].code == "not_found"
+    assert cursor.writes() == []
+    assert sent_mails[0]["subject"].startswith("FEHLER bei Wiffzack-Adresse: wz_id 999")
+    assert "keine Adresse mit wz_id 999" in sent_mails[0]["body"]
+
+
+def test_address_sync_mail_problems_dont_fail(msg_root, monkeypatch):
+    """Missing recipients or a failing SMTP server are reported in the result but don't turn a
+    successful transfer into a failure."""
+    rel = _invoice_message(ADDRESS)
+    repo, _ = _repo(FakeCursor(select_rows=[DB_ROW]))
+    result = address_sync.execute_sync(repo, rel, _sync_cfg(recipients=()))
+    assert (result.success, result.mail_sent, result.mail_error) == (True, False, "no_recipients")
+
+    def boom(*args):
+        raise OSError("smtp down")
+    monkeypatch.setattr(mail_import, "send_mail", boom)
+    result = address_sync.execute_sync(repo, rel, _sync_cfg())
+    assert (result.success, result.mail_sent, result.mail_error) == (True, False, "smtp down")
+
+
+def test_api_address_sync_preview_and_execute(monkeypatch):
+    """The preview endpoint (GET) and execute endpoint (POST only) pass the nested message
+    path and return the plan/result; a missing message gives success False."""
+    calls = []
+    monkeypatch.setattr(server, "get_db", lambda: MagicMock())
+    monkeypatch.setattr(server.address_sync, "plan_sync", lambda repo, path, cfg:
+                        calls.append(("plan", path)) or address_sync.SyncPlan("update", wz_id=47))
+    monkeypatch.setattr(server.address_sync, "execute_sync", lambda repo, path, cfg:
+                        calls.append(("exec", path)) or address_sync.SyncResult(
+                            success=True, action="update", wz_id=47, executed=False))
+    with server.app.test_client() as client:
+        preview = client.get("/api/address_sync/preview/1st_floor/R/R.txt").get_json()
+        assert preview["success"] is True and preview["data"]["wz_id"] == 47
+        # a GET must never execute (it falls through to the Vue catch-all route)
+        client.get("/api/address_sync/execute/1st_floor/R/R.txt")
+        assert calls == [("plan", "1st_floor/R/R.txt")]
+        executed = client.post("/api/address_sync/execute/1st_floor/R/R.txt").get_json()
+        assert executed["data"]["action"] == "update"
+    assert calls == [("plan", "1st_floor/R/R.txt"), ("exec", "1st_floor/R/R.txt")]
+
+    def missing(repo, path, cfg):
+        raise FileNotFoundError(path)
+    monkeypatch.setattr(server.address_sync, "plan_sync", missing)
+    with server.app.test_client() as client:
+        assert client.get("/api/address_sync/preview/x/y.txt").get_json()["success"] is False
+
+
+def test_messages_action_state_roundtrip(msg_root):
+    """set_action_state persists per-action state in .message.json (keeping other metadata),
+    get_message exposes it on the action and get_meta returns the metadata."""
+    rel = _invoice_message(ADDRESS)
+    messages.set_action_state(rel, "invoice_info", {"address_transfer": {"wz_id": 1}})
+    assert messages.get_message(rel).actions[0].state == {"address_transfer": {"wz_id": 1}}
+    assert messages.get_meta(rel)["account"] == SYNC_ACCOUNT
+
+
+def test_send_mail_uses_account_smtp(monkeypatch):
+    """send_mail connects to the account's SMTP server (SSL by default, defaulting to the IMAP
+    host and port 465), logs in with the account credentials and sends from its address."""
+    sent = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout, context):
+            sent.update(host=host, port=port)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def login(self, user, password):
+            sent.update(user=user, password=password)
+
+        def send_message(self, msg):
+            sent.update(sender=msg["From"], to=msg["To"], subject=msg["Subject"])
+    monkeypatch.setattr(mail_import.smtplib, "SMTP_SSL", FakeSMTP)
+    account = mail_import.load_accounts(_sync_cfg())[0]
+    mail_import.send_mail(account, ["a@x.at", "b@x.at"], "Betreff", "Text")
+    assert sent == {"host": "imap.x", "port": 465, "user": SYNC_ACCOUNT, "password": "pw",
+                    "sender": SYNC_ACCOUNT, "to": "a@x.at, b@x.at", "subject": "Betreff"}
+
+
+def test_build_mail_insert_dry_run():
+    """A dry-run insert has no wz_id yet; the mail says it is only assigned on the real insert."""
+    result = address_sync.SyncResult(success=True, action="insert", wz_id=None, executed=False,
+                                     changes=[address_sync.FieldChange("name", None, "X")])
+    data = {"event": "blonde", "invoice_data": {"address": {"name": "X"}}}
+    subject, body = address_sync.build_mail("a/b.txt", result, data, {})
+    assert subject == ("[TESTMODUS] Wiffzack-Adresse angelegt: "
+                       "wz_id (wird erst beim echten Anlegen vergeben) – X")
+    assert 'Firma: "X"' in body
 
 # endregion
 

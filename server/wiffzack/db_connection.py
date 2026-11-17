@@ -6,6 +6,26 @@ import pymssql
 logger = logging.getLogger(__name__)
 
 
+def render_query(query: str, params: Iterable[Any] = ()) -> str:
+    """
+    Human-readable form of a parameterized query for logs and mails.
+    Only for display: the database always gets the query and parameters separately.
+    """
+    def literal(value: Any) -> str:
+        if value is None:
+            return "NULL"
+        if isinstance(value, str):
+            return "'" + value.replace("'", "''") + "'"
+        return str(value)
+
+    parts: list[str] = " ".join(query.split()).split("%s")
+    values: list[Any] = list(params)
+    text: str = parts[0]
+    for index, part in enumerate(parts[1:]):
+        text += (literal(values[index]) if index < len(values) else "%s") + part
+    return text
+
+
 class DatabaseConnection:
     """Handles the low-level connection and transaction management with the database."""
 
@@ -53,6 +73,18 @@ class DatabaseConnection:
             logger.error(
                 f"Error executing query: {query} with params: {params}.", exc_info=True)
             raise
+
+    def execute_write(self, query: LiteralString, params: Iterable[Any] = (), *,
+                      dry_run: bool) -> list[tuple[Any, ...]] | None:
+        """
+        Executes a writing statement, or with ``dry_run`` only logs it (nothing is sent to the
+        database). The caller is responsible for commit/rollback.
+        """
+        if dry_run:
+            logger.info(f"DRY-RUN, not executed: {render_query(query, params)}")
+            return None
+        logger.info(f"Executing: {render_query(query, params)}")
+        return self.execute_query(query, params)
 
     def commit(self) -> None:
         assert self.connection is not None, "Connection is not initialized."

@@ -89,6 +89,15 @@ This document outlines the API endpoints provided by the Flask backend (`server.
 *   **`GET /message/html/<path:file_path>`**
     *   Serves a file below the message root: the HTML message itself (used as `<iframe>` source) and assets it references with relative paths.
 
+## Address Sync (invoice address -> Wiffzack)
+
+*   **`GET /api/address_sync/preview/<path:message_path>`**
+    *   Read-only preview of transferring `invoice_data.address` of the message's `invoice_info.json` to `adressen_basis`.
+    *   Schema: `{"success": true, "data": {"action": "insert"|"update"|"none"|"done"|"error", "wz_id": int|null, "changes": [{"field": str, "old": str|null, "new": str}], "errors": [{"code": str, "params": {}}], "done": {...}|null, "write_enabled": bool}}`
+*   **`POST /api/address_sync/execute/<path:message_path>`**
+    *   Re-computes the plan and inserts/updates the address, then sends the summary mail. Without `[address_sync] write_enabled = true` nothing is written (statements are only logged). After a real write the message's action state stores the result, so it can't run twice.
+    *   Schema: `{"success": bool, "data": {"success", "action", "wz_id", "executed": bool, "changes", "statements": [str], "errors", "mail_sent": bool, "mail_error": str|null}}`
+
 ## Recipes
 
 *   **`GET /api/recipe/list`**

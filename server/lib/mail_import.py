@@ -27,6 +27,7 @@ import imaplib
 import json
 import logging
 import re
+import smtplib
 import ssl
 import threading
 from typing import Any, Iterator, cast
@@ -54,6 +55,10 @@ class MailAccount:
     ignored_folder: str = "ignored"
     # explicit message folder name, overrides the automatic naming
     folder: str | None = None
+    # SMTP for sending notifications with this account (same username/password)
+    smtp_server: str = ""
+    smtp_port: int = 465
+    smtp_ssl: bool = True
 
 
 @dataclass
@@ -87,6 +92,10 @@ def load_accounts(cfg: dict[str, Any]) -> list[MailAccount]:
                 ignored_folder=acc.get(
                     "ignored_folder", mail_cfg.get("ignored_folder", "ignored")),
                 folder=acc.get("folder"),
+                smtp_server=acc.get("smtp_server", acc["server"]),
+                smtp_port=int(acc.get("smtp_port",
+                                      465 if acc.get("smtp_ssl", True) else 587)),
+                smtp_ssl=bool(acc.get("smtp_ssl", True)),
             ))
         except KeyError as e:
             logger.error(f"Mail account {acc.get('address', '?')} is missing config key {e}")
@@ -254,6 +263,37 @@ def import_mail(msg: EmailMessage, account: MailAccount, folder_name: str) -> bo
                                         dict(iter_action_attachments(msg)))
     logger.info(f"Imported mail from {meta['from']} of {account.address} as {path}")
     return True
+
+# endregion
+
+
+# region SMTP
+
+def find_account(cfg: dict[str, Any], address: str) -> MailAccount | None:
+    """The configured account with this address (case-insensitive)."""
+    return next((acc for acc in load_accounts(cfg)
+                 if acc.address.casefold() == address.casefold()), None)
+
+
+def send_mail(account: MailAccount, recipients: list[str], subject: str, body: str) -> None:
+    """Send a plain text mail from ``account`` via its SMTP server."""
+    msg: EmailMessage = EmailMessage()
+    msg["From"] = account.address
+    msg["To"] = ", ".join(recipients)
+    msg["Subject"] = subject
+    msg.set_content(body)
+    context: ssl.SSLContext = ssl.create_default_context()
+    smtp: smtplib.SMTP
+    if account.smtp_ssl:
+        smtp = smtplib.SMTP_SSL(account.smtp_server, account.smtp_port,
+                                timeout=IMAP_TIMEOUT_SECS, context=context)
+    else:
+        smtp = smtplib.SMTP(account.smtp_server, account.smtp_port, timeout=IMAP_TIMEOUT_SECS)
+        smtp.starttls(context=context)
+    with smtp:
+        smtp.login(account.username, account.password)
+        smtp.send_message(msg)
+    logger.info(f"Sent mail '{subject}' from {account.address} to {', '.join(recipients)}")
 
 # endregion
 

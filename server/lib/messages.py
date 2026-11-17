@@ -19,12 +19,14 @@ A single-message folder may additionally contain
   expired messages are removed by :func:`delete_expired`.
 - ``<action type>.json`` files for the types in :data:`ACTION_TYPES`. Each one adds an
   action (button) to the message view; the JSON content is passed to the action.
+  Results of an action can be persisted in the metadata (see :func:`set_action_state`).
 """
 
 from dataclasses import dataclass, field
 from datetime import date
 import json
 import logging
+import os
 import pathlib
 import re
 import shutil
@@ -37,6 +39,7 @@ logger: logging.Logger = logging.getLogger(__name__)
 MESSAGEDIR: pathlib.Path = pathlib.Path("./assets/messages")
 MESSAGE_SUFFIXES: tuple[str, ...] = (".txt", ".html")
 META_FILENAME: str = ".message.json"
+ACTION_STATE_KEY: str = "action_state"
 # known action types; an attached/placed "<type>.json" triggers the action.
 # New actions also need an entry in client/src/messageActions.js
 ACTION_TYPES: frozenset[str] = frozenset({"invoice_info"})
@@ -52,6 +55,8 @@ _WINDOWS_RESERVED: frozenset[str] = frozenset(
 class MessageAction:
     type: str
     data: Any
+    # persisted state of the action (".message.json" -> "action_state" -> type), e.g. results
+    state: dict[str, Any] = field(default_factory=dict[str, Any])
 
 
 @dataclass
@@ -180,7 +185,20 @@ def _is_visible(msg_folder: pathlib.Path, today: date) -> bool:
     return True
 
 
+def _write_meta(folder: pathlib.Path, meta: dict[str, Any]) -> None:
+    """Write the metadata atomically (temp file + replace)."""
+    tmp_file: pathlib.Path = folder / f"{META_FILENAME}.tmp"
+    tmp_file.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_file, folder / META_FILENAME)
+
+
+def _action_states(meta: dict[str, Any]) -> dict[str, Any]:
+    states: Any = meta.get(ACTION_STATE_KEY)
+    return cast(dict[str, Any], states) if isinstance(states, dict) else {}
+
+
 def _read_actions(msg_folder: pathlib.Path) -> list[MessageAction]:
+    states: dict[str, Any] = _action_states(_read_meta(msg_folder))
     actions: list[MessageAction] = []
     for action_type in sorted(ACTION_TYPES):
         action_file: pathlib.Path = msg_folder / f"{action_type}.json"
@@ -188,7 +206,11 @@ def _read_actions(msg_folder: pathlib.Path) -> list[MessageAction]:
             continue
         try:
             with open(action_file, "r", encoding="utf-8") as f:
-                actions.append(MessageAction(type=action_type, data=json.load(f)))
+                data: Any = json.load(f)
+            state: Any = states.get(action_type)
+            actions.append(MessageAction(
+                type=action_type, data=data,
+                state=cast(dict[str, Any], state) if isinstance(state, dict) else {}))
         except (OSError, ValueError):
             logger.warning(f"Skipping unreadable action file {action_file}", exc_info=True)
     return actions
@@ -240,6 +262,29 @@ def get_message(rel_path: str, today: date | None = None) -> Message:
     if owns_folder:
         message.actions = _read_actions(file.parent)
     return message
+
+
+def get_meta(rel_path: str) -> dict[str, Any]:
+    """Metadata of the message ``rel_path`` ({} for loose files or without metadata)."""
+    file: pathlib.Path = _resolve(rel_path)
+    if not file.is_file():
+        raise FileNotFoundError(rel_path)
+    return _read_meta(file.parent) if _owns_folder(file) else {}
+
+
+def set_action_state(rel_path: str, action_type: str, state: dict[str, Any]) -> None:
+    """
+    Persist ``state`` for an action of the message ``rel_path`` (a message file that has its
+    own message folder) in its metadata, replacing the previous state of that action.
+    """
+    file: pathlib.Path = _resolve(rel_path)
+    if not file.is_file() or not _owns_folder(file):
+        raise FileNotFoundError(rel_path)
+    meta: dict[str, Any] = _read_meta(file.parent)
+    states: dict[str, Any] = _action_states(meta)
+    states[action_type] = state
+    meta[ACTION_STATE_KEY] = states
+    _write_meta(file.parent, meta)
 
 
 def sanitize_name(text: str, fallback: str = "Nachricht", max_len: int = 80) -> str:

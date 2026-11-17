@@ -23,6 +23,7 @@ import lib.messages as messages
 from lib.config import ConfigLoader
 import lib.checklist as checklist
 import lib.mail_import as mail_import
+import lib.address_sync as address_sync
 
 config_loader = ConfigLoader()
 config: dict[str, Any] = config_loader.config
@@ -514,6 +515,35 @@ def send_html_message(file_path: str) -> Response:
     and the assets it references relatively.
     """
     return send_from_directory(messages.MESSAGEDIR, file_path)
+
+
+# region Address sync (invoice address of an invoice_info message -> adressen_basis)
+
+@app.route("/api/address_sync/preview/<path:message_path>", methods=["GET"])
+def address_sync_preview(message_path: str) -> Response:
+    """What transferring the message's invoice address to Wiffzack would change (read only)."""
+    try:
+        plan: address_sync.SyncPlan = address_sync.plan_sync(
+            get_db().repository, message_path, config)
+    except FileNotFoundError:
+        return jsonify({'success': False, 'message': f'Message not found: {message_path}'})
+    return jsonify({'success': True, 'data': asdict(plan)})
+
+
+@app.route("/api/address_sync/execute/<path:message_path>", methods=["POST"])
+def address_sync_execute(message_path: str) -> Response:
+    """
+    Insert/update the invoice address in adressen_basis and send the summary mail.
+    Only logs the statements unless [address_sync] write_enabled = true.
+    """
+    try:
+        result: address_sync.SyncResult = address_sync.execute_sync(
+            get_db().repository, message_path, config)
+    except FileNotFoundError:
+        return jsonify({'success': False, 'message': f'Message not found: {message_path}'})
+    return jsonify({'success': result.success, 'data': asdict(result)})
+
+# endregion
 
 
 @app.route("/api/recipe/list", methods=["GET"])

@@ -28,6 +28,7 @@ Production runs on **Windows** (see `tools/*.cmd`, `tools/*.ps1`, `menu_button/l
 - `server/lib/checklist.py` — checklist dataclasses + functions taking a `DatabaseConnection` (call with `get_db().connection`)
 - `server/lib/messages.py` — file-based messages below `server/assets/messages/`: leaf folders are single messages, folders with subfolders are categories (see `assets/messages/README.md`); `.message.json` metadata (date-bound validity) and `<type>.json` action files (`ACTION_TYPES`)
 - `server/lib/mail_import.py` — polls IMAP accounts (`[mail]` config) and saves mails whose subject is `PIN [YYYY-MM-DD] SUBJECT` as messages in a per-account folder; runs as a daemon thread started in `server.py`'s `__main__` (a separate process would be killed by `watchdog.cmd`'s `taskkill /IM python.exe`). Manual run: `python -m lib.mail_import --once`
+- `server/lib/address_sync.py` — transfers `invoice_data.address` of an `invoice_info` message to `adressen_basis` (preview → confirm → insert/update via `DatabaseRepository.insert_address`/`update_address`) and mails a summary via the message's mail account. **Dry-run unless `[address_sync] write_enabled = true`**: `DatabaseConnection.execute_write(..., dry_run=True)` only logs the statement
 - `server/print_service.py` — standalone invoice renderer (ESC/POS or HTML) using `step` templates from `server/print_templates/` and `lib/EscPos/EscPosHTMLParser.py`
 
 ### Key Frontend Files
@@ -76,6 +77,7 @@ The working directory **must** be `server/`: `logging.conf`, `logs/`, `assets/`,
 
 - All tests are in `server/test_server.py` (file starts with `# type: ignore`). They use Flask's `test_client()` and **never hit a real DB**: `monkeypatch.setattr(server, "get_db", ...)` with a `MagicMock`; checklist tests use the `mock_db_for_checklist_tests` fixture. Subprocess, `urlopen`, filesystem access are monkeypatched likewise.
 - Add a test for every new/changed endpoint following this pattern.
+- The autouse fixture `no_real_database` makes `pymssql.connect` fail in every test; address-sync tests use a `FakeCursor` behind a real `DatabaseConnection`.
 
 ## Configuration
 
@@ -84,7 +86,7 @@ The working directory **must** be `server/`: `logging.conf`, `logs/`, `assets/`,
 Base config: `server/config.toml`
 User override: `~/.wiffzack_additions/config.toml` (recursively merged, takes precedence)
 
-Key sections: `[database]`, `[server]` (`host`, `port`, `debug`, `init_stock_directory`), `[alarm]` (`url` with `{location}` placeholder), `[checklist]` (`expiry_mins`), `[mail]` (`enabled`, `poll_interval_secs`, `pin`, `processed_folder`, `ignored_folder`, `[[mail.accounts]]` — put accounts/passwords in the user config; TOML lists are replaced, not merged), `[terminal_config.<name>]`
+Key sections: `[database]`, `[server]` (`host`, `port`, `debug`, `init_stock_directory`), `[alarm]` (`url` with `{location}` placeholder), `[checklist]` (`expiry_mins`), `[mail]` (`enabled`, `poll_interval_secs`, `pin`, `processed_folder`, `ignored_folder`, `[[mail.accounts]]` — put accounts/passwords in the user config; TOML lists are replaced, not merged), `[address_sync]` (`write_enabled` — must be explicitly `true` before anything is written to `adressen_basis`; `notify_recipients`), `[terminal_config.<name>]`
 
 ### Client (runtime)
 
@@ -120,6 +122,7 @@ Moves go through `POST /api/update_storage[/from/<id>][/to/<id>]` (built in `use
 
 ## Frontend Conventions
 
+- **Screen size:** every screen and dialog must fit on an **800×600** display (smallest kiosk terminal). Check layouts at that size; important controls (OK/confirm/back buttons, totals) must stay visible without scrolling the page — let long content scroll inside its own container instead.
 - **i18n:** every user-facing string goes into `main.js` under `message.*` in **both** `en` and `de`.
 - API base URL always comes from `inject('config').backendHost`; prefer `useApiData` for simple GETs.
 - `@` aliases `client/src`; SCSS variables from `assets/_variables.scss` are auto-injected into every component (see `vite.config.js`).

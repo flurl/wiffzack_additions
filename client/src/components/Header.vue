@@ -87,6 +87,8 @@ header {
 
 .error-message {
     color: red;
+    // long API URLs must not run off narrow (800px) screens
+    overflow-wrap: anywhere;
     margin-top: 1rem;
     font-weight: bold;
 }

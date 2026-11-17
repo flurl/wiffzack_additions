@@ -3,10 +3,26 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
+import AddressTransfer from './AddressTransfer.vue';
+
 const props = defineProps({
     data: {
         type: Object,
         required: true,
+    },
+    // message file path; needed to transfer the invoice address to Wiffzack
+    messagePath: {
+        type: String,
+        default: null,
+    },
+    // persisted state of this action
+    state: {
+        type: Object,
+        default: () => ({}),
+    },
+    onChanged: {
+        type: Function,
+        default: null,
     },
 });
 
@@ -14,11 +30,25 @@ const { t, locale } = useI18n();
 
 const invoice = computed(() => props.data.invoice_data ?? {});
 const organizer = computed(() => props.data.organizer_data ?? {});
+const invoiceAddress = computed(() => {
+    const address = invoice.value.address;
+    return address && typeof address === 'object' && !Array.isArray(address) ? address : null;
+});
 const items = computed(() => Array.isArray(invoice.value.items) ? invoice.value.items : []);
 
 // date and time are pre-formatted strings, e.g. "Do. 26.11.2026" and "23:00"
 const when = computed(() => [props.data.date, props.data.time].filter(Boolean).join(', '));
-const person = computed(() => [organizer.value.first_name, organizer.value.last_name].filter(Boolean).join(' '));
+// the invoice address replaces the organizer for display, if present
+const party = computed(() => {
+    const source = invoiceAddress.value ?? organizer.value;
+    return {
+        label: invoiceAddress.value ? t('message.invoice_address') : t('message.invoice_organizer'),
+        name: source.name,
+        person: [source.first_name, source.last_name].filter(Boolean).join(' '),
+        street: invoiceAddress.value?.street,
+        place: invoiceAddress.value ? [invoiceAddress.value.zip, invoiceAddress.value.city].filter(Boolean).join(' ') : '',
+    };
+});
 
 const toNumber = (value) => {
     if (typeof value === 'number') return value;
@@ -42,10 +72,12 @@ const formatMoney = (value) => {
             <p v-if="data.event" class="event-name">{{ data.event }}</p>
         </section>
 
-        <section v-if="organizer.name || person" class="organizer">
-            <p class="section-label">{{ t('message.invoice_organizer') }}</p>
-            <p v-if="organizer.name" class="organizer-name">{{ organizer.name }}</p>
-            <p v-if="person">{{ person }}</p>
+        <section v-if="party.name || party.person || party.street || party.place" class="organizer">
+            <p class="section-label">{{ party.label }}</p>
+            <p v-if="party.name" class="organizer-name">{{ party.name }}</p>
+            <p v-if="party.person">{{ party.person }}</p>
+            <p v-if="party.street">{{ party.street }}</p>
+            <p v-if="party.place">{{ party.place }}</p>
         </section>
 
         <table class="items">
@@ -67,6 +99,9 @@ const formatMoney = (value) => {
                 </tr>
             </tbody>
         </table>
+
+        <AddressTransfer v-if="invoiceAddress && messagePath" :message-path="messagePath" :state="state"
+            :on-changed="onChanged" />
     </div>
 </template>
 

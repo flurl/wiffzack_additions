@@ -28,6 +28,7 @@ const {
     data: message,
     isLoading,
     error,
+    fetchData: reloadMessage,
 } = useApiData(apiUrl, {
     initialData: null,
     transformResponse: (responseData) => {
@@ -53,7 +54,9 @@ const closeDialog = () => {
     dialog.value.show = false;
 };
 
-const runAction = (action) => action.def.run(action.data, { t, showDialog });
+const runAction = (action) => action.def.run(action.data, {
+    t, showDialog, message: message.value, action, reload: reloadMessage,
+});
 
 </script>
 
