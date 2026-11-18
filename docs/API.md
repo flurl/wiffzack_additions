@@ -98,6 +98,13 @@ This document outlines the API endpoints provided by the Flask backend (`server.
     *   Re-computes the plan and inserts/updates the address, then sends the summary mail. Without `[address_sync] write_enabled = true` nothing is written (statements are only logged). After a real write the message's action state stores the result, so it can't run twice.
     *   Schema: `{"success": bool, "data": {"success", "action", "wz_id", "executed": bool, "changes", "statements": [str], "errors", "mail_sent": bool, "mail_error": str|null}}`
 
+## Document Printing
+
+*   **`POST /api/print/document/<string:document>`**
+    *   Renders a document (`server/lib/document_print.py` `DOCUMENTS`, template in `server/print_templates/`) as ESC/POS and writes it to `spool/<terminal>/<document>_<timestamp>`, the same folder the terminal's invoices are spooled to.
+    *   JSON body: `{"terminal": "bar1", "params": {...}}`. `terminal` must be a configured `[terminal_config.<name>]`. Documents: `invoice_info` (params: `message_path`).
+    *   Returns `{"success": true, "message": ...}` or `{"success": false, "code": ..., "message": ...}` (`code`: `unknown_terminal`, `unknown_document`, `missing_param`, `not_found`, `bad_request`, ...).
+
 ## Recipes
 
 *   **`GET /api/recipe/list`**

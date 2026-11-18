@@ -4,13 +4,14 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 
 import AddressTransfer from './AddressTransfer.vue';
+import PrintButton from '@/components/PrintButton.vue';
 
 const props = defineProps({
     data: {
         type: Object,
         required: true,
     },
-    // message file path; needed to transfer the invoice address to Wiffzack
+    // message file path; needed to print and to transfer the invoice address to Wiffzack
     messagePath: {
         type: String,
         default: null,
@@ -67,6 +68,9 @@ const formatMoney = (value) => {
 
 <template>
     <div class="invoice-info">
+        <!-- on top, so it is reachable without scrolling a long invoice -->
+        <PrintButton v-if="messagePath" document="invoice_info" :params="{ message_path: messagePath }" />
+
         <section v-if="when || data.event" class="event">
             <p v-if="when" class="event-when">{{ when }}</p>
             <p v-if="data.event" class="event-name">{{ data.event }}</p>

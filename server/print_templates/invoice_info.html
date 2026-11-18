@@ -1,0 +1,75 @@
+<html>
+<!--
+    Invoice info of a message (see lib/document_print.py, document "invoice_info").
+    Rendered with strip=False: keep text tightly inside tags, whitespace-only text
+    between tags is not printed.
+-->
+
+<head>
+    <style type="text/css">
+        * {
+            margin: 0;
+            padding: 0;
+        }
+
+        hr.paper_full_cut {
+            display: none;
+        }
+    </style>
+</head>
+
+<body>
+    <font face="b">
+        <center>
+            <p><b>Rechnungsinfo</b></p>
+        </center>
+        <hr />
+        %if date or time:
+        <p>{{", ".join(x for x in (date, time) if x)}}</p>
+        %endif
+        %if event:
+        <p><b>{{event}}</b></p>
+        %endif
+        %if party_name or party_person or party_street or party_place:
+        <br />
+        <p>{{party_label}}:</p>
+        %if party_name:
+        <p>{{party_name}}</p>
+        %endif
+        %if party_person:
+        <p>{{party_person}}</p>
+        %endif
+        %if party_street:
+        <p>{{party_street}}</p>
+        %endif
+        %if party_place:
+        <p>{{party_place}}</p>
+        %endif
+        %endif
+        <hr />
+        <p>{{columns("Posten", "Brutto")}}</p>
+        <hr />
+        %for item in items:
+        <p>{{columns(item["item"], item["amount"])}}</p>
+        %endfor
+        %if not items:
+        <p>Keine Posten</p>
+        %endif
+        <hr size="2" />
+        %if total:
+        <p><b>{{columns("Summe", total)}}</b></p>
+        %endif
+        %if payment:
+        <p>Zahlung: {{payment}}</p>
+        %endif
+        %if comment:
+        <br />
+        <p>{{comment}}</p>
+        %endif
+        <br />
+        <br />
+        <hr class="paper_full_cut" />
+    </font>
+</body>
+
+</html>

@@ -29,6 +29,7 @@ Production runs on **Windows** (see `tools/*.cmd`, `tools/*.ps1`, `menu_button/l
 - `server/lib/messages.py` — file-based messages below `server/assets/messages/`: leaf folders are single messages, folders with subfolders are categories (see `assets/messages/README.md`); `.message.json` metadata (date-bound validity) and `<type>.json` action files (`ACTION_TYPES`)
 - `server/lib/mail_import.py` — polls IMAP accounts (`[mail]` config) and saves mails whose subject is `PIN [YYYY-MM-DD] SUBJECT` as messages in a per-account folder; runs as a daemon thread started in `server.py`'s `__main__` (a separate process would be killed by `watchdog.cmd`'s `taskkill /IM python.exe`). Manual run: `python -m lib.mail_import --once`
 - `server/lib/address_sync.py` — transfers `invoice_data.address` of an `invoice_info` message to `adressen_basis` (preview → confirm → insert/update via `DatabaseRepository.insert_address`/`update_address`) and mails a summary via the message's mail account. **Dry-run unless `[address_sync] write_enabled = true`**: `DatabaseConnection.execute_write(..., dry_run=True)` only logs the statement
+- `server/lib/document_print.py` — prints arbitrary documents on the receipt printers: registry `DOCUMENTS` (template + context builder), renders `step` templates (`strip=False, escape=True`; helpers `columns()`, `money()`) via `EscPosHTMLParser` and spools to `spool/<terminal>/` (terminal name = waiter name = invoice spool folder). Endpoint `POST /api/print/document/<document>`; client: `PrintButton.vue` / `usePrintDocument.js`
 - `server/print_service.py` — standalone invoice renderer (ESC/POS or HTML) using `step` templates from `server/print_templates/` and `lib/EscPos/EscPosHTMLParser.py`
 
 ### Key Frontend Files
@@ -70,7 +71,7 @@ The working directory **must** be `server/`: `logging.conf`, `logs/`, `assets/`,
 - Many state-changing endpoints are `GET` (e.g. `empty_storage`, `checklist/close`, `restart`, `set_init_inventory`) because the kiosk client calls them that way — don't "fix" this without updating the client.
 - **The catch-all `serve_vue_app` route must remain the last route** in `server.py`.
 - Storage movements are logged to the `storage_transfer` logger (pipe-separated `Action|amount|id-name|storage_id-name`); keep that format.
-- **Printing:** `/api/invoice/print/<id>` and `/api/invoice/html/<id>` spawn `python print_service.py` and write `<invoice_id>:<template>:<escpos|html>` to its stdin. ESC/POS output goes to `spool/<waiter>/`; HTML is printed to stdout in `iso-8859-1`.
+- **Printing:** `/api/invoice/print/<id>` and `/api/invoice/html/<id>` spawn `python print_service.py` and write `<invoice_id>:<template>:<escpos|html>` to its stdin. ESC/POS output goes to `spool/<waiter>/`; HTML is printed to stdout in `iso-8859-1`. Other documents are rendered in-process by `lib/document_print.py` (no DB, no subprocess); add a template + `DOCUMENTS` entry for a new one.
 - **Restart:** `/api/restart` touches `server/.restart`; `tools/watchdog.cmd` (Windows) kills Python and restarts the server.
 
 ## Testing

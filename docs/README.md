@@ -165,6 +165,7 @@ The server provides various API endpoints for:
 *   It takes invoice ID, template name, and output format (ESC/POS or HTML) as input (via stdin when spawned by `server.py`).
 *   It uses templates from `server/print_templates/` and outputs to a spool directory (`server/spool/`) for ESC/POS, or directly to stdout for HTML.
 *   It requires the `step` template library and a database connection.
+*   Other documents (e.g. the invoice info of a message) are printed via `POST /api/print/document/<document>` by `server/lib/document_print.py`, which uses the same templates directory, ESC/POS conversion and spool folders (`server/spool/<terminal>/`).
 
 ## Bluetooth Beacon (`bluetooth_beacon/`)
 

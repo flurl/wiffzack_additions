@@ -5,11 +5,12 @@ import sys
 import logging
 from pathlib import Path
 from decimal import Decimal
-from typing import Any, LiteralString, Optional
+from typing import Any, Optional, cast
 from dataclasses import dataclass
 import step
 
 from lib.EscPos.EscPosHTMLParser import EscPosHTMLParser
+from lib.document_print import PRINTERPROFILE, PRINTTEMPLATESPATH, SPOOLDIR
 from lib.config import ConfigLoader
 import wiffzack as wz
 from wiffzack.types import DBResult
@@ -17,9 +18,6 @@ from wiffzack.types import DBResult
 
 logger: logging.Logger = logging.getLogger(__name__)
 
-PRINTERPROFILE: LiteralString = "TM-T88II"
-SPOOLDIR: Path = Path("./spool")
-PRINTTEMPLATESPATH: Path = Path("./print_templates/")
 
 db_connection: wz.Database  # Global for this module
 
@@ -60,7 +58,7 @@ def parse_invoice_content(
         f"Parsing invoice {invoice_data_rows[0].invoice_nr} for output: {output_format}")
 
     try:
-        tmpl: step.Template = step.Template(template_content)  # type: ignore
+        tmpl: step.Template = step.Template(template_content)
         articles: str = ''
         taxes: dict[str, list[Decimal | str]] = {}
         for row in invoice_data_rows:
@@ -83,7 +81,8 @@ def parse_invoice_content(
         taxes_text: str = ''
         for key, value in taxes.items():
             taxes_text += '{0}: {1} MwSt. von {3:.2f} = {2:.2f}<br />'.format(
-                key, value[1], value[0], value[2])
+                # tax sum and taxed amount are always Decimal (see above), the description a str
+                key, value[1], cast(Decimal, value[0]), cast(Decimal, value[2]))
 
         first_row: InvoiceDataRow = invoice_data_rows[0]
         namespace: dict[str, str] = {
@@ -104,7 +103,7 @@ def parse_invoice_content(
             'ort': first_row.city if first_row.city is not None else "",
             'firma': first_row.company if first_row.company is not None else ""
         }
-        invoice: str = str(tmpl.expand(namespace))  # type: ignore
+        invoice: str = tmpl.expand(namespace)
 
         if output_format == 'html':
             return invoice.replace("\n", "").encode('iso-8859-1')

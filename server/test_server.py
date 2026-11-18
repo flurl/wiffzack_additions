@@ -15,7 +15,7 @@ from email.message import EmailMessage
 
 import pymssql
 
-from lib import messages, checklist, mail_import, address_sync
+from lib import messages, checklist, mail_import, address_sync, document_print
 from wiffzack.db_connection import DatabaseConnection, render_query
 from wiffzack.db_repository import DatabaseRepository
 from wiffzack.types import AddressValues
@@ -1940,3 +1940,116 @@ def test_api_get_latest_by_category_succeeds_if_one_is_closed(monkeypatch):
         data2 = resp2.get_json()
         assert data2["success"] is True
         assert len(data2["data"]) == 1
+
+
+# region Document printing
+
+
+@pytest.fixture
+def spool_dir(tmp_path, monkeypatch):
+    """Spool root in a temp folder; templates are read from the real print_templates/."""
+    spool = tmp_path / "spool"
+    monkeypatch.setattr(document_print, "SPOOLDIR", spool)
+    return spool
+
+
+def _invoice_info_message(root):
+    """invoice_info message with an invoice address, a priced and a text item."""
+    data = {"date": "Mi. 18.11.2026", "time": "23:00", "event": "Blonde & Friends",
+            "invoice_data": {
+                "payment": "Bar", "total_brutto": 1956,
+                "items": [{"item": "Miete+AKM", "netto": 1630, "brutto": 1956},
+                          {"item": "Security", "text": "stunden"}],
+                "address": ADDRESS},
+            "organizer_data": {"name": "Veranstalter GmbH"}}
+    return messages.create_message(
+        "1st_floor", "Rechnungsinfo", "body", {},
+        {"invoice_info.json": pyjson.dumps(data).encode()})
+
+
+def test_document_columns():
+    """columns() right-aligns the right part to the line width; a too long left part is
+    wrapped at a space so the amount stays on the last line of the item."""
+    assert document_print.columns("A", "1,00", width=10) == "A     1,00"
+    assert document_print.columns("only left", width=10) == "only left"
+    assert document_print.columns("long item name", "9,99", width=12) == "long item\nname    9,99"
+
+
+def test_document_money():
+    """money() formats numbers (also numeric strings) Austrian style with "EUR" (the printers
+    can't print the euro sign); text and empty values are passed through unchanged."""
+    assert document_print.money(1956) == "EUR 1.956,00"
+    assert document_print.money("12.5") == "EUR 12,50"
+    assert document_print.money("stunden") == "stunden"
+    assert document_print.money(None) == ""
+
+
+def test_document_invoice_info_render(msg_root):
+    """The invoice_info document shows the invoice address (instead of the organizer), the
+    items with formatted price or text and the total; data values are HTML-escaped and
+    the ESC/POS output ends with a paper cut."""
+    rel = _invoice_info_message(msg_root)
+    context = document_print.DOCUMENTS["invoice_info"].build_context({"message_path": rel})
+    html = document_print.render_document("invoice_info", context, "html").decode("iso-8859-1")
+    assert "Blonde &amp; Friends" in html
+    assert "Musterverein für Testkultur" in html and "Veranstalter GmbH" not in html
+    assert document_print.columns("Miete+AKM", "EUR 1.956,00") in html
+    assert document_print.columns("Security", "stunden") in html
+
+    escpos = document_print.render_document("invoice_info", context)
+    assert b"Blonde & Friends" in escpos and b"Miete+AKM" in escpos
+    assert escpos.endswith(b"\x1dV\x00")  # full cut
+
+
+def test_document_print_writes_spool_file(msg_root, spool_dir):
+    """print_document spools to spool/<terminal>/<document>_<timestamp>; printing twice in
+    the same second doesn't overwrite the first file."""
+    rel = _invoice_info_message(msg_root)
+    first = document_print.print_document("invoice_info", {"message_path": rel}, "bar1")
+    second = document_print.print_document("invoice_info", {"message_path": rel}, "bar1")
+    assert first.parent == second.parent == spool_dir / "bar1"
+    assert first.name.startswith("invoice_info_") and first != second
+    assert b"Miete+AKM" in first.read_bytes()
+
+
+def test_document_print_rejects_bad_names(msg_root, spool_dir):
+    """Unknown documents, path-like spool folders/template names and a missing message are
+    refused with a DocumentError (nothing is written outside the spool folder)."""
+    rel = _invoice_info_message(msg_root)
+    cases = [("nope", {"message_path": rel}, "bar1", "unknown_document"),
+             ("invoice_info", {"message_path": rel}, "../evil", "invalid_spool_folder"),
+             ("invoice_info", {"message_path": "x/y.txt"}, "bar1", "not_found"),
+             ("invoice_info", {}, "bar1", "missing_param")]
+    for document, params, folder, code in cases:
+        with pytest.raises(document_print.DocumentError) as err:
+            document_print.print_document(document, params, folder)
+        assert err.value.code == code
+    with pytest.raises(document_print.DocumentError):
+        document_print.render_document("../server", {})
+    assert not spool_dir.exists()
+
+
+def test_api_print_document(msg_root, spool_dir, monkeypatch):
+    """POST /api/print/document/<doc> spools the document for a configured terminal; unknown
+    terminals (they name the spool folder) and unknown documents give success False, and
+    a GET doesn't print (falls through to the Vue catch-all)."""
+    monkeypatch.setitem(server.config, "terminal_config", {"bar1": {"name": "bar1"}})
+    rel = _invoice_info_message(msg_root)
+    with server.app.test_client() as client:
+        ok = client.post("/api/print/document/invoice_info",
+                         json={"terminal": "bar1", "params": {"message_path": rel}}).get_json()
+        assert ok["success"] is True
+        assert len(list((spool_dir / "bar1").iterdir())) == 1
+
+        unknown_terminal = client.post("/api/print/document/invoice_info", json={
+            "terminal": "bar9", "params": {"message_path": rel}}).get_json()
+        assert (unknown_terminal["success"], unknown_terminal["code"]) == \
+            (False, "unknown_terminal")
+        unknown_doc = client.post("/api/print/document/nope", json={
+            "terminal": "bar1", "params": {}}).get_json()
+        assert (unknown_doc["success"], unknown_doc["code"]) == (False, "unknown_document")
+        assert client.post("/api/print/document/invoice_info").get_json()["success"] is False
+        client.get("/api/print/document/invoice_info")
+    assert len(list((spool_dir / "bar1").iterdir())) == 1
+
+# endregion

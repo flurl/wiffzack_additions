@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 import subprocess
 import sys
-from typing import Any, Iterable, LiteralString
+from typing import Any, Iterable, LiteralString, cast
 import urllib.request
 import json  # Add this import
 import random  # Add this import
@@ -24,6 +24,7 @@ from lib.config import ConfigLoader
 import lib.checklist as checklist
 import lib.mail_import as mail_import
 import lib.address_sync as address_sync
+import lib.document_print as document_print
 
 config_loader = ConfigLoader()
 config: dict[str, Any] = config_loader.config
@@ -542,6 +543,42 @@ def address_sync_execute(message_path: str) -> Response:
     except FileNotFoundError:
         return jsonify({'success': False, 'message': f'Message not found: {message_path}'})
     return jsonify({'success': result.success, 'data': asdict(result)})
+
+# endregion
+
+
+# region Document printing (arbitrary documents on the terminal's receipt printer)
+
+@app.route("/api/print/document/<string:document>", methods=["POST"])
+def print_document(document: str) -> Response:
+    """
+    Render a document (see lib/document_print.DOCUMENTS) and spool it as ESC/POS for the
+    terminal's printer, i.e. to spool/<terminal>/ like the terminal's invoices.
+
+    JSON body: {"terminal": "<terminal name>", "params": {...document parameters...}}
+    """
+    raw_body: Any = request.get_json(silent=True)
+    if not isinstance(raw_body, dict):
+        return jsonify({'success': False, 'code': 'bad_request', 'message': 'JSON body required'})
+    body: dict[str, Any] = cast(dict[str, Any], raw_body)
+    terminal: Any = body.get("terminal")
+    params: Any = body.get("params") or {}
+    if not isinstance(terminal, str) or terminal not in config.get("terminal_config", {}):
+        return jsonify({'success': False, 'code': 'unknown_terminal',
+                        'message': f'Unknown terminal: {terminal}'})
+    if not isinstance(params, dict):
+        return jsonify({'success': False, 'code': 'bad_request',
+                        'message': 'params must be an object'})
+    try:
+        path: Path = document_print.print_document(
+            document, cast(dict[str, Any], params), terminal)
+    except document_print.DocumentError as e:
+        logger.warning(f"Cannot print document {document} for {terminal}: {e}")
+        return jsonify({'success': False, 'code': e.code, 'message': str(e)})
+    except Exception as e:
+        logger.error(f"Failed to print document {document} for {terminal}: {e}", exc_info=True)
+        return jsonify({'success': False, 'code': 'error', 'message': str(e)})
+    return jsonify({'success': True, 'message': f'Print job spooled: {path.name}'})
 
 # endregion
 
