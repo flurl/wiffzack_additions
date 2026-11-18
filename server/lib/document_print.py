@@ -1,19 +1,27 @@
 """
 Print arbitrary documents on the ESC/POS receipt printers.
 
-A *document* is a ``step`` HTML template in ``PRINTTEMPLATESPATH`` plus a function that
-builds the template namespace from request parameters (see :data:`DOCUMENTS`). The rendered
-template is converted to ESC/POS by :class:`EscPosHTMLParser` and written to the spool
-folder of a terminal (``SPOOLDIR/<terminal>/``), the same folders invoices are spooled to.
+A *document* is a ``step`` HTML template plus a function that builds the template namespace
+from request parameters. :func:`print_document` renders it, converts it to ESC/POS by
+:class:`EscPosHTMLParser` and writes it to the spool folder of a terminal
+(``SPOOLDIR/<terminal>/``), the same folders invoices are spooled to.
+
+There are two kinds of documents, printed the same way:
+
+- *Registered documents* (:data:`DOCUMENTS`): template in ``PRINTTEMPLATESPATH`` and code
+  that loads their data from parameters (e.g. ``invoice_info`` reads a message).
+- *Template documents*: every ``*.html`` in ``PRINTTEMPLATESPATH/documents/``, no code and
+  no parameters. :func:`list_template_documents` lists them (the menu button's
+  "Zum Drucken" menu). ``Testdruck.html`` shows what the printer can do.
+  A registered document wins over a template document of the same name.
 
 Templates are expanded with ``escape=True`` (``{{x}}`` is HTML-escaped, ``{{!x}}`` is raw)
 and ``strip=False`` (keeps runs of spaces, which fixed-width columns rely on). Keep text
 tightly inside tags (``<p>...</p>``): whitespace-only text between tags is not printed.
 
-Helpers available in every template: ``columns(left, right)``, ``money(value)``,
-``LINE_WIDTH``.
-
-To add a document: add a template and an entry in :data:`DOCUMENTS`.
+Available in every template: the helpers ``columns(left, right)``, ``money(value)``,
+``LINE_WIDTH`` and the values ``terminal``, ``now``, ``date``, ``time`` (print time; a
+document's own values of the same name take precedence, e.g. ``invoice_info``'s event date).
 """
 
 from collections.abc import Callable
@@ -24,6 +32,7 @@ import logging
 from pathlib import Path
 import re
 import textwrap
+import unicodedata
 from typing import Any, LiteralString, cast
 
 import step
@@ -38,6 +47,9 @@ SPOOLDIR: Path = Path("./spool")
 PRINTTEMPLATESPATH: Path = Path("./print_templates/")
 # characters per line in font b on the TM-T88II
 LINE_WIDTH: int = 56
+
+# subfolder of PRINTTEMPLATESPATH with the template documents
+DOCUMENTS_FOLDER: str = "documents"
 
 _NAME_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -102,7 +114,10 @@ def render_document(template_name: str, context: dict[str, Any],
     return ESC/POS bytes (``escpos``) or the HTML in iso-8859-1 (``html``).
     """
     _check_name("template", template_name)
-    template_path: Path = PRINTTEMPLATESPATH / f"{template_name}.html"
+    return _render_file(PRINTTEMPLATESPATH / f"{template_name}.html", context, output_format)
+
+
+def _render_file(template_path: Path, context: dict[str, Any], output_format: str) -> bytes:
     try:
         template_content: str = template_path.read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -141,11 +156,16 @@ def spool_document(data: bytes, spool_folder: str, document_name: str) -> Path:
 
 # region documents
 
+def _no_params(params: dict[str, Any]) -> dict[str, Any]:
+    return {}
+
+
 @dataclass(frozen=True)
 class DocumentDef:
+    # template path below PRINTTEMPLATESPATH, without ".html", e.g. "documents/Testdruck"
     template: str
     # builds the template namespace from the request parameters; raises DocumentError
-    build_context: Callable[[dict[str, Any]], dict[str, Any]]
+    build_context: Callable[[dict[str, Any]], dict[str, Any]] = _no_params
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -206,14 +226,55 @@ DOCUMENTS: dict[str, DocumentDef] = {
 # endregion
 
 
+def _documents_dir() -> Path:
+    return PRINTTEMPLATESPATH / DOCUMENTS_FOLDER
+
+
+def list_template_documents() -> list[str]:
+    """Names (file names without .html) of the template documents, sorted; hidden and
+    ``_``-prefixed files (e.g. drafts) are left out."""
+    folder: Path = _documents_dir()
+    if not folder.is_dir():
+        return []
+    names: list[str] = [p.stem for p in folder.glob("*.html")
+                        if p.is_file() and not p.name.startswith((".", "_"))]
+    return sorted(names, key=str.casefold)
+
+
+def _get_document(name: str) -> DocumentDef:
+    """The registered document ``name``, else the template document ``name``."""
+    definition: DocumentDef | None = DOCUMENTS.get(name)
+    if definition is not None:
+        return definition
+    # only listed names: they can't reach outside the documents folder
+    if name in list_template_documents():
+        return DocumentDef(template=f"{DOCUMENTS_FOLDER}/{name}")
+    raise DocumentError("unknown_document", f"Unknown document: {name}")
+
+
+def _spool_name(name: str) -> str:
+    """ASCII file name part for a document name, e.g. "Getränke Karte" -> "Getranke_Karte"."""
+    ascii_name: str = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", ascii_name).strip("_") or "document"
+
+
 def print_document(document: str, params: dict[str, Any], spool_folder: str) -> Path:
-    """Render ``document`` with ``params`` and spool it for ``spool_folder`` (terminal)."""
-    definition: DocumentDef | None = DOCUMENTS.get(document)
-    if definition is None:
-        raise DocumentError("unknown_document", f"Unknown document: {document}")
+    """
+    Render ``document`` (registered or template document) with ``params`` and spool it for
+    ``spool_folder`` (the terminal).
+    """
+    definition: DocumentDef = _get_document(document)
     _check_name("spool_folder", spool_folder)
-    context: dict[str, Any] = definition.build_context(params)
-    data: bytes = render_document(definition.template, context)
-    path: Path = spool_document(data, spool_folder, document)
+    now: datetime = datetime.now()
+    context: dict[str, Any] = {
+        "terminal": spool_folder,
+        "now": now,
+        "date": f"{now:%d.%m.%Y}",
+        "time": f"{now:%H:%M}",
+        **definition.build_context(params),
+    }
+    data: bytes = _render_file(
+        PRINTTEMPLATESPATH / f"{definition.template}.html", context, "escpos")
+    path: Path = spool_document(data, spool_folder, _spool_name(document))
     logger.info(f"Spooled document {document} to {path}")
     return path

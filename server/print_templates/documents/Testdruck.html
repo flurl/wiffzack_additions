@@ -1,0 +1,124 @@
+<html>
+<!--
+    Test print: shows everything the print templates can do and checks the whole chain
+    (menu -> API -> template -> ESC/POS -> spool folder -> printer).
+
+    Template documents (print_templates/documents/*.html) are listed in the menu button's
+    "Zum Drucken" menu. Rules (see lib/document_print.py and lib/EscPos/EscPosHTMLParser.py):
+    - \{\{x\}\} prints a value (HTML-escaped), %if/%for/%endif/%endfor are Python control flow.
+      Template syntax is evaluated in comments too: escape braces there with a backslash.
+    - Variables: terminal, date, time, now; helpers: columns(left, right), money(value),
+      LINE_WIDTH (56 characters in font b, font a has 42).
+    - Keep text tightly inside tags: <p>text</p>. Whitespace between tags is not printed,
+      runs of spaces inside text are kept.
+    - <font face/size/spacing> stays in effect after </font>: set it back explicitly
+      (<font size="1">, <font spacing> = default line spacing).
+    - Always start with a <font face="..."> before using <hr />.
+    - The printer can't print the euro sign: write EUR.
+-->
+
+<head>
+    <style type="text/css">
+        * {
+            margin: 0;
+            padding: 0;
+        }
+
+        hr.paper_full_cut {
+            display: none;
+        }
+    </style>
+</head>
+
+<body>
+    <font face="a">
+        <font size="2">
+            <p align="center"><b>TESTDRUCK</b></p>
+        </font>
+        <font size="1">
+            <p align="center">Terminal {{terminal}}</p>
+            <p align="center">{{date}} {{time}}</p>
+        </font>
+        <hr size="2" />
+
+        <p><b>Schriftarten</b></p>
+        <p>Font a (42 Zeichen pro Zeile):</p>
+        <p>123456789012345678901234567890123456789012</p>
+        <hr />
+    </font>
+    <font face="b">
+        <p>Font b (56 Zeichen pro Zeile):</p>
+        <p>12345678901234567890123456789012345678901234567890123456</p>
+        <hr />
+
+        <p><b>Auszeichnungen</b></p>
+        <p>normal</p>
+        <p><b>fett</b></p>
+        <p><u>unterstrichen</u></p>
+        <p><b><u>fett und unterstrichen</u></b></p>
+        <hr />
+
+        <p><b>Ausrichtung</b></p>
+        <p align="left">links</p>
+        <p align="center">zentriert</p>
+        <p align="right">rechts</p>
+        <center>
+            <p>center-Tag</p>
+        </center>
+        <hr />
+
+        <p><b>Schriftgrößen</b></p>
+        <font size="2">
+            <p>Größe 2</p>
+        </font>
+        <font size="3">
+            <p>Größe 3</p>
+        </font>
+        <font size="1">
+            <p>Größe 1 (normal)</p>
+        </font>
+        <hr />
+
+        <p><b>Zeilenabstand</b></p>
+        <font spacing="80">
+            <p>weiter Zeilenabstand</p>
+            <p>weiter Zeilenabstand</p>
+        </font>
+        <font spacing>
+            <p>normaler Zeilenabstand</p>
+            <p>normaler Zeilenabstand</p>
+        </font>
+        <hr />
+
+        <p><b>Sonderzeichen</b></p>
+        <p>Umlaute: äöü ÄÖÜ ß</p>
+        <p>Zeichen: @ # % & * + - / = ? ! ( ) [ ] " '</p>
+        <p>{{"<b>kein Fett: HTML in Werten wird nicht ausgewertet</b>"}}</p>
+        <hr />
+
+        <p><b>Spalten und Beträge</b></p>
+        <p>{{columns("Posten", "Betrag")}}</p>
+        <hr />
+        %for label, amount in [("Kaffee", 3.2), ("Mineral", "4.5"), ("Miete inklusive Endreinigung, Technik und Personal (langer Text wird umgebrochen)", 1956), ("Security", "nach Stunden")]:
+        <p>{{columns(label, money(amount))}}</p>
+        %endfor
+        <hr size="2" />
+        <p><b>{{columns("Summe", money(1963.7))}}</b></p>
+        <hr />
+
+        <p><b>QR-Code</b></p>
+        <p align="center"><qr>https://finanzkasse.at</qr></p>
+        <hr />
+
+        <p><b>Strichcode (EAN13)</b></p>
+        <p align="center"><bar>4006381333931</bar></p>
+        <hr size="2" />
+
+        <p align="center">Ende des Testdrucks</p>
+        <br />
+        <br />
+        <hr class="paper_full_cut" />
+    </font>
+</body>
+
+</html>

@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch, ANY
 import pathlib
 from pathlib import Path
 import io
+import re
 import json as pyjson
 
 from flask import Flask, Response
@@ -2051,5 +2052,117 @@ def test_api_print_document(msg_root, spool_dir, monkeypatch):
         assert client.post("/api/print/document/invoice_info").get_json()["success"] is False
         client.get("/api/print/document/invoice_info")
     assert len(list((spool_dir / "bar1").iterdir())) == 1
+
+
+
+@pytest.fixture
+def documents_dir(tmp_path, monkeypatch):
+    """Template root in a temp folder with a documents/ subfolder holding two documents,
+    a draft (_-prefixed) and a non-html file."""
+    templates = tmp_path / "templates"
+    docs = templates / document_print.DOCUMENTS_FOLDER
+    docs.mkdir(parents=True)
+    page = '<font face="b"><p>{{name}} {{terminal}}</p><hr class="paper_full_cut" /></font>'
+    (docs / "Zettel.html").write_text(page.replace("{{name}}", "Zettel"), encoding="utf-8")
+    (docs / "Getränke Karte.html").write_text(page.replace("{{name}}", "Karte"),
+                                              encoding="utf-8")
+    (docs / "_Entwurf.html").write_text(page, encoding="utf-8")
+    (docs / "notes.txt").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(document_print, "PRINTTEMPLATESPATH", templates)
+    return docs
+
+
+def test_template_documents_listed(documents_dir):
+    """Every *.html in print_templates/documents/ is listed by name (without .html, sorted
+    case-insensitively); _-prefixed drafts and other files are not."""
+    assert document_print.list_template_documents() == ["Getränke Karte", "Zettel"]
+
+
+def test_template_documents_missing_folder(tmp_path, monkeypatch):
+    """Without a documents/ folder the list is empty instead of an error."""
+    monkeypatch.setattr(document_print, "PRINTTEMPLATESPATH", tmp_path)
+    assert document_print.list_template_documents() == []
+
+
+def test_print_template_document_spools(documents_dir, spool_dir):
+    """A template document is printed by print_document without params, with the terminal
+    in its namespace, and spooled to spool/<terminal>/ under an ASCII file name derived
+    from the document name."""
+    path = document_print.print_document("Getränke Karte", {}, "bar1")
+    assert path.parent == spool_dir / "bar1"
+    assert path.name.startswith("Getranke_Karte_")
+    assert b"Karte bar1" in path.read_bytes()
+
+
+def test_print_template_document_only_listed_names(documents_dir, spool_dir):
+    """Only listed documents can be printed: drafts, other files, path tricks and unknown
+    names are refused with unknown_document and nothing is spooled."""
+    for name in ["_Entwurf", "notes", "../documents/Zettel", "Nope"]:
+        with pytest.raises(document_print.DocumentError) as err:
+            document_print.print_document(name, {}, "bar1")
+        assert err.value.code == "unknown_document"
+    assert not spool_dir.exists()
+
+
+def test_testdruck_renders(spool_dir):
+    """The shipped Testdruck (real print_templates/documents/) renders without errors and
+    contains the dynamic values, the column layout and a paper cut; it guards the parser
+    features the test print relies on (fonts, sizes, line spacing, QR code, barcode)."""
+    if "Testdruck" not in document_print.list_template_documents():
+        pytest.skip("print_templates/documents/Testdruck.html not present")
+    data = document_print.print_document("Testdruck", {}, "bar1").read_bytes()
+    assert b"Terminal bar1" in data
+    assert document_print.columns("Summe", "EUR 1.963,70").encode() in data
+    assert b"\x1dk\x024006381333931" in data  # EAN13 barcode
+    assert data.endswith(b"\x1dV\x00")  # full cut
+
+
+def test_api_template_documents(documents_dir, spool_dir, monkeypatch):
+    """GET lists the template documents; the shared print endpoint prints one (URL-encoded
+    name, no params) for a configured terminal, unknown terminals or documents give success
+    False and spool nothing."""
+    monkeypatch.setitem(server.config, "terminal_config", {"bar1": {"name": "bar1"}})
+    with server.app.test_client() as client:
+        listing = client.get("/api/print/template_documents").get_json()
+        assert listing == {"success": True, "data": ["Getränke Karte", "Zettel"]}
+
+        ok = client.post("/api/print/document/Getr%C3%A4nke%20Karte",
+                         json={"terminal": "bar1"}).get_json()
+        assert ok["success"] is True
+        assert len(list((spool_dir / "bar1").iterdir())) == 1
+
+        bad_terminal = client.post("/api/print/document/Zettel",
+                                   json={"terminal": "bar9"}).get_json()
+        assert bad_terminal["code"] == "unknown_terminal"
+        bad_doc = client.post("/api/print/document/Nope",
+                              json={"terminal": "bar1"}).get_json()
+        assert bad_doc["code"] == "unknown_document"
+    assert len(list((spool_dir / "bar1").iterdir())) == 1
+
+
+
+def test_print_document_basic_values(documents_dir, spool_dir, monkeypatch):
+    """Every document gets terminal, date and time of printing; a document's own values of
+    the same name win (invoice_info's date is the event date, not the print date)."""
+    (documents_dir / "Zeit.html").write_text(
+        '<font face="b"><p>{{terminal}}|{{date}}|{{time}}|{{now.year}}</p></font>',
+        encoding="utf-8")
+    data = document_print.print_document("Zeit", {}, "bar1").read_bytes()
+    assert re.search(rb"bar1\|\d\d\.\d\d\.\d{4}\|\d\d:\d\d\|\d{4}", data)
+
+    monkeypatch.setitem(document_print.DOCUMENTS, "Zeit", document_print.DocumentDef(
+        template=f"{document_print.DOCUMENTS_FOLDER}/Zeit",
+        build_context=lambda params: {"date": "Eventtag"}))
+    assert b"|Eventtag|" in document_print.print_document("Zeit", {}, "bar1").read_bytes()
+
+
+def test_print_document_registered_wins(documents_dir, spool_dir, monkeypatch):
+    """A registered document takes precedence over a template document of the same name, so
+    a file in documents/ can't replace e.g. invoice_info (which needs its params)."""
+    (documents_dir / "invoice_info.html").write_text(
+        '<font face="b"><p>Kopie</p></font>', encoding="utf-8")
+    with pytest.raises(document_print.DocumentError) as err:
+        document_print.print_document("invoice_info", {}, "bar1")
+    assert err.value.code == "missing_param"
 
 # endregion

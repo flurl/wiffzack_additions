@@ -8,6 +8,7 @@ import random
 import signal
 from typing import LiteralString, Any
 from pathlib import Path
+import urllib.parse
 import urllib.request
 
 from tkinter import (
@@ -66,6 +67,8 @@ FRONTEND_URLS: dict[str, str] = {
 BACKEND_URLS: dict[str, str] = {
     "check_for_closed_checklists": "/api/checklist/latest/by_category/{client}",
     "invoices_without_closing_count": "/api/invoice/without_daily_closing_count",
+    "print_documents": "/api/print/template_documents",
+    "print_document": "/api/print/document/{name}",
 }
 
 CLIENT_NAME: LiteralString = config['client']['name']
@@ -120,6 +123,12 @@ class MenuButton(object):
 
         self.menu.add_command(label="Rezepturen", underline=0,
                               command=self.show_recipes, font=("Helvetica", 18, "bold"))
+
+        # template documents of the server, fetched again every time the menu opens
+        self.print_menu: Menu = Menu(self.menu, tearoff=0,
+                                     postcommand=self.make_print_menu)
+        self.menu.add_cascade(label="Zum Drucken", menu=self.print_menu,
+                              underline=0, font=("Helvetica", 18, "bold"))
 
         systemMenu: Menu = Menu(self.menu, tearoff=0)
         systemMenu.add_command(label='Logout', underline=0,
@@ -196,6 +205,48 @@ class MenuButton(object):
     def show_recipes(self) -> None:
         self.open_browser(
             f"http://{WEB_SERVER}{FRONTEND_URLS['recipes']}")
+
+    def make_print_menu(self) -> None:
+        """Fill the "Zum Drucken" menu with the server's template documents."""
+        self.print_menu.delete(0, 'end')
+        url: str = f"http://{WEB_SERVER}{BACKEND_URLS['print_documents']}"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:
+                json_data: dict[str, Any] = json.loads(response.read().decode('utf-8'))
+            names: list[str] = json_data.get("data", []) if json_data.get("success") else []
+        except Exception as e:
+            self.print_menu.add_command(label=f"Server nicht erreichbar: {e}",
+                                        state="disabled", font=("Helvetica", 18, "bold"))
+            return
+        if not names:
+            self.print_menu.add_command(label="Keine Dokumente vorhanden",
+                                        state="disabled", font=("Helvetica", 18, "bold"))
+        for name in names:
+            self.print_menu.add_command(label=name, underline=0,
+                                        command=lambda n=name: self.print_document(n),
+                                        font=("Helvetica", 18, "bold"))
+
+    def print_document(self, name: str) -> None:
+        """Print a template document on this terminal's printer (server spools it)."""
+        url: str = f"http://{WEB_SERVER}" + BACKEND_URLS['print_document'].format(
+            name=urllib.parse.quote(name, safe=""))
+        request: urllib.request.Request = urllib.request.Request(
+            url, data=json.dumps({"terminal": CLIENT_NAME}).encode('utf-8'),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                json_data: dict[str, Any] = json.loads(response.read().decode('utf-8'))
+        except Exception as e:
+            messagebox.showerror(  # type: ignore
+                "Drucken", f"Fehler bei der Verbindung zum Server: {e}")
+            return
+        if json_data.get("success"):
+            messagebox.showinfo(  # type: ignore
+                "Drucken", f"„{name}“ wurde an den Drucker gesendet.")
+        else:
+            messagebox.showerror(  # type: ignore
+                "Drucken", f"„{name}“ konnte nicht gedruckt werden: "
+                f"{json_data.get('message', 'unbekannter Fehler')}")
 
     def open_browser(self, url: str) -> None:
         self.original_geometry = root.geometry()

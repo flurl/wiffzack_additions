@@ -101,9 +101,11 @@ This document outlines the API endpoints provided by the Flask backend (`server.
 ## Document Printing
 
 *   **`POST /api/print/document/<string:document>`**
-    *   Renders a document (`server/lib/document_print.py` `DOCUMENTS`, template in `server/print_templates/`) as ESC/POS and writes it to `spool/<terminal>/<document>_<timestamp>`, the same folder the terminal's invoices are spooled to.
-    *   JSON body: `{"terminal": "bar1", "params": {...}}`. `terminal` must be a configured `[terminal_config.<name>]`. Documents: `invoice_info` (params: `message_path`).
+    *   Renders a document as ESC/POS and writes it to `spool/<terminal>/<document>_<timestamp>` (name transliterated to ASCII), the same folder the terminal's invoices are spooled to. Documents are either registered in `server/lib/document_print.py` `DOCUMENTS` (load their data from `params`; so far `invoice_info` with param `message_path`) or *template documents* `server/print_templates/documents/<document>.html` (no params; name URL-encoded). A registered document wins over a template document of the same name.
+    *   JSON body: `{"terminal": "bar1", "params": {...}}` (`params` optional). `terminal` must be a configured `[terminal_config.<name>]`.
     *   Returns `{"success": true, "message": ...}` or `{"success": false, "code": ..., "message": ...}` (`code`: `unknown_terminal`, `unknown_document`, `missing_param`, `not_found`, `bad_request`, ...).
+*   **`GET /api/print/template_documents`**
+    *   Names of the template documents (`*.html` without `.html`, sorted; `_`-prefixed files are hidden). Used by the menu button's "Zum Drucken" menu.
 
 ## Recipes
 

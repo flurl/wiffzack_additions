@@ -78,6 +78,7 @@ The Menu Button is a small Python application that displays an on-screen menu, p
     ```
 2.  A small, always-on-top menu will appear on the screen.
 3.  Clicking menu items will open the corresponding Wiffzack Additions client page in the configured kiosk browser.
+4.  **Zum Drucken** lists the template documents of the server (`server/print_templates/documents/*.html`, fetched each time the menu opens). Selecting one prints it on this terminal's receipt printer (spooled to `server/spool/<client.name>/`). `Testdruck` demonstrates and tests everything templates can do; drop further `.html` files into that folder to make them printable.
 
 ## Server (`server/`)
 

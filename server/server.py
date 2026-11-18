@@ -552,10 +552,12 @@ def address_sync_execute(message_path: str) -> Response:
 @app.route("/api/print/document/<string:document>", methods=["POST"])
 def print_document(document: str) -> Response:
     """
-    Render a document (see lib/document_print.DOCUMENTS) and spool it as ESC/POS for the
-    terminal's printer, i.e. to spool/<terminal>/ like the terminal's invoices.
+    Render a document (registered in lib/document_print.DOCUMENTS or a template document
+    print_templates/documents/<document>.html) and spool it as ESC/POS for the terminal's
+    printer, i.e. to spool/<terminal>/ like the terminal's invoices.
 
     JSON body: {"terminal": "<terminal name>", "params": {...document parameters...}}
+    (params is optional; template documents take none)
     """
     raw_body: Any = request.get_json(silent=True)
     if not isinstance(raw_body, dict):
@@ -563,6 +565,7 @@ def print_document(document: str) -> Response:
     body: dict[str, Any] = cast(dict[str, Any], raw_body)
     terminal: Any = body.get("terminal")
     params: Any = body.get("params") or {}
+    # the terminal is the spool folder: only configured terminals
     if not isinstance(terminal, str) or terminal not in config.get("terminal_config", {}):
         return jsonify({'success': False, 'code': 'unknown_terminal',
                         'message': f'Unknown terminal: {terminal}'})
@@ -579,6 +582,13 @@ def print_document(document: str) -> Response:
         logger.error(f"Failed to print document {document} for {terminal}: {e}", exc_info=True)
         return jsonify({'success': False, 'code': 'error', 'message': str(e)})
     return jsonify({'success': True, 'message': f'Print job spooled: {path.name}'})
+
+
+@app.route("/api/print/template_documents", methods=["GET"])
+def list_template_documents() -> Response:
+    """Names of the template documents (print_templates/documents/*.html), printable via
+    POST /api/print/document/<name>."""
+    return jsonify({'success': True, 'data': document_print.list_template_documents()})
 
 # endregion
 
