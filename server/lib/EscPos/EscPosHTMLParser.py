@@ -1,11 +1,18 @@
 from html.parser import HTMLParser
 from typing import TypeAlias, cast
 
-from escpos.capabilities import Profile
-import escpos.printer
+# python-escpos has inline type hints but no stubs/py.typed: Pylance uses the inline hints
+# anyway, it only reports the missing stub files (mypy: follow_untyped_imports in mypy.ini)
+from escpos.capabilities import Profile  # pyright: ignore[reportMissingTypeStubs]
+import escpos.printer  # pyright: ignore[reportMissingTypeStubs]
 
 
 TagAttrs: TypeAlias = list[tuple[str, str | None]]
+
+# ESC V n: 90 degree clockwise rotation of characters on (1) / off (0); not wrapped by
+# python-escpos (it only has 180 degree "flip")
+ROTATE_ON: bytes = b"\x1bV\x01"
+ROTATE_OFF: bytes = b"\x1bV\x00"
 
 
 class EscPosHTMLParser(HTMLParser):
@@ -56,9 +63,12 @@ class EscPosHTMLParser(HTMLParser):
                     self.printer.set(custom_size=True, width=int(
                         value), height=int(value))
                 elif name == 'spacing':
-                    if value is not None:
-                        value = int(value)
-                    self.printer.line_spacing(value)
+                    # <font spacing> without a value resets to the default line spacing
+                    spacing: int | None = int(value) if value is not None else None
+                    self.printer.line_spacing(spacing)
+        # characters rotated 90 degrees clockwise (one per line reads top to bottom)
+        elif tag == 'rot':
+            self.printer._raw(ROTATE_ON)  # type: ignore
         # qr code
         elif tag == 'qr':
             pass
@@ -76,6 +86,8 @@ class EscPosHTMLParser(HTMLParser):
             self.printer.set(bold=False)
         elif tag == 'center':
             self.printer.set(align='left')
+        elif tag == 'rot':
+            self.printer._raw(ROTATE_OFF)  # type: ignore
         elif tag == 'qr':
             pass
         elif tag == 'bar':

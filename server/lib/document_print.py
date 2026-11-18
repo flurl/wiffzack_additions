@@ -20,7 +20,7 @@ and ``strip=False`` (keeps runs of spaces, which fixed-width columns rely on). K
 tightly inside tags (``<p>...</p>``): whitespace-only text between tags is not printed.
 
 Available in every template: the helpers ``columns(left, right)``, ``money(value)``,
-``LINE_WIDTH`` and the values ``terminal``, ``now``, ``date``, ``time`` (print time; a
+``vertical_table(labels, ...)``, ``LINE_WIDTH`` and the values ``terminal``, ``now``, ``date``, ``time`` (print time; a
 document's own values of the same name take precedence, e.g. ``invoice_info``'s event date).
 """
 
@@ -28,6 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+import html
 import logging
 from pathlib import Path
 import re
@@ -99,6 +100,54 @@ def money(value: Any) -> str:
     formatted = formatted.replace(",", "_").replace(".", ",").replace("_", ".")
     return f"EUR {formatted}"
 
+
+def vertical_table(labels: list[str], columns: int = 7,
+                   heights: dict[str, int] | None = None, default_height: int = 5,
+                   width: int = LINE_WIDTH, rotate_labels: bool = False) -> str:
+    """
+    A table drawn with box-drawing characters whose rows run down the paper: one band per
+    label, the label's letters stacked in the right column (top to bottom), each band split
+    into ``columns`` empty cells to write into (e.g. a tally sheet).
+
+    ``heights`` sets the text lines of a band by label (else ``default_height``); a band is
+    at least as high as its label is long. ``width``: characters per line of the font used.
+    Print it with a line spacing equal to the font's character height (font b: 17, font a:
+    24, ``<font spacing="17">``), else the vertical lines show gaps.
+
+    ``rotate_labels``: print the letters rotated 90 degrees clockwise (``<rot>`` tags, so
+    the result is markup: use ``{{!vertical_table(...)}}``, values are escaped here). Font a
+    only: a rotated font a character (12x24 dots on its side) is exactly two columns wide,
+    which the layout makes room for; in font b the right border would not be flush.
+    """
+    label_width: int = 3
+    # left border + cells with their right borders + label column + right border
+    cell_width: int = (width - 2 - label_width - columns) // columns
+    if cell_width < 1:
+        raise ValueError(f"{columns} columns don't fit in {width} characters")
+    label_width = width - 2 - columns * (cell_width + 1)
+
+    def border(left: str, middle: str, right: str) -> str:
+        return left + middle.join("─" * w for w in [cell_width] * columns + [label_width]) \
+            + right
+
+    lines: list[str] = [border("┌", "┬", "┐")]
+    for index, label in enumerate(labels):
+        letters: str = "".join(str(label).split())
+        height: int = max((heights or {}).get(label, default_height), len(letters))
+        for row in range(height):
+            letter: str = letters[row] if row < len(letters) else ""
+            cells: str = "│".join(" " * cell_width for _ in range(columns))
+            label_cell: str = letter.center(label_width)
+            if rotate_labels and letter:
+                # the rotated letter takes two columns
+                left: int = (label_width - 1) // 2
+                label_cell = (" " * left + f"<rot>{html.escape(letter)}</rot>"
+                              + " " * (label_width - 2 - left))
+            lines.append(f"│{cells}│{label_cell}│")
+        last: bool = index == len(labels) - 1
+        lines.append(border("└", "┴", "┘") if last else border("├", "┼", "┤"))
+    return "\n".join(lines)
+
 # endregion
 
 
@@ -124,7 +173,8 @@ def _render_file(template_path: Path, context: dict[str, Any], output_format: st
         raise DocumentError("no_template", f"Print template not found: {template_path}")
 
     namespace: dict[str, Any] = {
-        "columns": columns, "money": money, "LINE_WIDTH": LINE_WIDTH, **context}
+        "columns": columns, "money": money, "vertical_table": vertical_table,
+        "LINE_WIDTH": LINE_WIDTH, **context}
     tmpl: step.Template = step.Template(template_content, strip=False, escape=True)
     html: str = tmpl.expand(namespace)
 

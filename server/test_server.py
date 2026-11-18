@@ -2165,4 +2165,66 @@ def test_print_document_registered_wins(documents_dir, spool_dir, monkeypatch):
         document_print.print_document("invoice_info", {}, "bar1")
     assert err.value.code == "missing_param"
 
+
+
+def test_vertical_table_layout():
+    """vertical_table draws a closed box-drawing grid exactly as wide as the line: one band
+    per label with its letters stacked top to bottom in the right column, the configured
+    number of empty cells, and bands at least as high as their label is long."""
+    lines = document_print.vertical_table(
+        ["Name", "Bier"], columns=7, heights={"Name": 6}, default_height=2,
+        width=42).splitlines()
+    assert {len(line) for line in lines} == {42}
+    assert lines[0].startswith("┌") and lines[-1].endswith("┘")
+    # top border + 6 Name lines + separator + 4 Bier lines (label longer than height 2) + bottom
+    assert len(lines) == 1 + 6 + 1 + 4 + 1
+    assert lines[7].startswith("├") and lines[7].count("┼") == 7
+    assert [line[-4:-1].strip() for line in lines[1:7]] == ["N", "a", "m", "e", "", ""]
+    assert [line[-4:-1].strip() for line in lines[8:12]] == ["B", "i", "e", "r"]
+    assert lines[1].count("│") == 9  # left border, 7 cells, label column
+
+
+def test_vertical_table_rotated_labels():
+    """With rotate_labels the letters are wrapped in <rot> (HTML-escaped) and padded one space
+    less, because a rotated font a character is two columns wide (verified on the TM-T88II:
+    otherwise the right border is not flush); empty label rows stay plain spaces."""
+    lines = document_print.vertical_table(
+        ["Na", "&"], columns=7, heights={"Na": 3}, default_height=1, width=42,
+        rotate_labels=True).splitlines()
+    assert lines[1].endswith("│  <rot>N</rot> │")
+    assert lines[3].endswith("│     │")
+    assert lines[5].endswith("│  <rot>&amp;</rot> │")
+    for line in lines:
+        # visible width: each rotated letter counts two columns
+        visible = re.sub(r"<rot>(&amp;|.)</rot>", "xx", line)
+        assert len(visible) == 42
+
+
+def test_vertical_table_too_narrow():
+    """More columns than fit in the line width is a template error, not a garbled print."""
+    with pytest.raises(ValueError):
+        document_print.vertical_table(["A"], columns=30, width=42)
+
+
+def test_strichliste_renders(spool_dir):
+    """The shipped Strichliste prints the date and terminal and the tally grid with tight
+    line spacing (ESC 3 24, so the vertical lines join), reset to normal afterwards."""
+    if "Strichliste" not in document_print.list_template_documents():
+        pytest.skip("print_templates/documents/Strichliste.html not present")
+    data = document_print.print_document("Strichliste", {}, "bar1").read_bytes()
+    assert b" bar1:" in data
+    assert b"\x1b3\x18\xda" in data  # line spacing 24, then the top-left corner
+    assert b"\xb3  \x1bV\x01N\x1bV\x00 \xb3" in data  # rotated label letter, box lines upright
+    assert data.index(b"\x1b2") > data.index(b"\xd9")  # spacing reset after the grid
+
+
+
+def test_escpos_parser_rot_tag():
+    """<rot> switches 90 degree character rotation (ESC V 1) on just for its content and off
+    (ESC V 0) at its end, also mid-line, so box lines around a rotated letter stay upright."""
+    from lib.EscPos.EscPosHTMLParser import EscPosHTMLParser
+    parser = EscPosHTMLParser(document_print.PRINTERPROFILE)
+    parser.feed('<font face="a"><p>| <rot>N</rot> |</p></font>')
+    assert b"| \x1bV\x01N\x1bV\x00 |\n" in parser.output
+
 # endregion

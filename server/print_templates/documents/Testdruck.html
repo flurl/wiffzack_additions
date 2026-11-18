@@ -8,12 +8,15 @@
     - \{\{x\}\} prints a value (HTML-escaped), %if/%for/%endif/%endfor are Python control flow.
       Template syntax is evaluated in comments too: escape braces there with a backslash.
     - Variables: terminal, date, time, now; helpers: columns(left, right), money(value),
+      vertical_table(labels, ...) (box-drawing table, see Strichliste),
       LINE_WIDTH (56 characters in font b, font a has 42).
     - Keep text tightly inside tags: <p>text</p>. Whitespace between tags is not printed,
       runs of spaces inside text are kept.
     - <font face/size/spacing> stays in effect after </font>: set it back explicitly
       (<font size="1">, <font spacing> = default line spacing).
     - Always start with a <font face="..."> before using <hr />.
+    - <rot>X</rot> prints characters rotated 90 degrees clockwise (ESC V), also mid-line;
+      in font a a rotated character is two columns wide.
     - The printer can't print the euro sign: write EUR.
 -->
 
@@ -104,6 +107,38 @@
         %endfor
         <hr size="2" />
         <p><b>{{columns("Summe", money(1963.7))}}</b></p>
+        <hr />
+
+        <p><b>Rahmenlinien</b></p>
+        <p>Zeilenabstand = Zeichenhöhe (Font b: 17):</p>
+        <font spacing="17">
+            <p>{{vertical_table(["Ab", "Cd"], columns=3, default_height=2, width=24)}}</p>
+        </font>
+        <font spacing>
+            <p>normaler Zeilenabstand (Lücken erwartet):</p>
+            <p>{{vertical_table(["Ab"], columns=3, default_height=2, width=24)}}</p>
+        </font>
+        <hr />
+
+        <p><b>Gedrehte Zeichen (rot-Tag, 90 Grad)</b></p>
+    </font>
+    <font face="a">
+        <p>1) ganzes Wort gedreht:</p>
+        <p><rot>Name</rot></p>
+        <p>2) ein Buchstabe pro Zeile:</p>
+        <p><rot>N</rot></p>
+        <p><rot>a</rot></p>
+        <p><rot>m</rot></p>
+        <p><rot>e</rot></p>
+        <p>3) in einer Tabelle (gedreht = 2 Spalten):</p>
+        <font spacing="24">
+            <p>{{!vertical_table(["Name", "Bier"], columns=2, default_height=4, width=18, rotate_labels=True)}}</p>
+        </font>
+        <font spacing>
+            <p>Rechter Rahmen muss bündig sein.</p>
+        </font>
+    </font>
+    <font face="b">
         <hr />
 
         <p><b>QR-Code</b></p>

@@ -1,0 +1,45 @@
+<html>
+<!--
+    Tally sheet: one band per drink category running down the paper, the category written
+    vertically on the right (letters rotated 90 degrees), seven empty cells per band to
+    write into. vertical_table() draws it with box-drawing characters (see
+    lib/document_print.py); with rotate_labels it returns markup, hence the "!" (no escaping).
+    Rotated labels need font a.
+    The line spacing must equal the font's character height (font a: 24) so the vertical
+    lines join; <font spacing> sets it back to normal.
+-->
+
+<head>
+    <style type="text/css">
+        * {
+            margin: 0;
+            padding: 0;
+        }
+
+        hr.paper_full_cut {
+            display: none;
+        }
+    </style>
+</head>
+
+<body>
+    <font face="a">
+        <font size="1">
+            <p><b>{{now.strftime("%Y-%m-%d")}} {{terminal}}:</b></p>
+        </font>
+        <font size="1">
+            <br />
+        </font>
+        <font spacing="24">
+            <p>{{!vertical_table(["Name", "Alklos", "Bier", "Wein", "Sprit", "Longd."], columns=7, heights={"Name": 18}, default_height=6, width=42, rotate_labels=True)}}</p>
+        </font>
+        <font spacing>
+            <br />
+            <br />
+            <br />
+        </font>
+        <hr class="paper_full_cut" />
+    </font>
+</body>
+
+</html>
