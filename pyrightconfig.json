@@ -10,5 +10,6 @@
         "**/__pycache__",
         "venv_linux",
         "client"
-    ]
+    ],
+    "stubPath": "server/stubs"
 }
