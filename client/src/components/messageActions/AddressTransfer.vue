@@ -125,7 +125,8 @@ const showValue = (value) => (value === '' || value == null ? '–' : value);
         <Teleport v-else-if="step === 'idle' || step === 'loading'" defer :to="footer" :disabled="!footer">
             <button class="transfer-button" :class="{ 'in-footer': footer }" :disabled="step === 'loading'"
                 @click="loadPreview">
-                <font-awesome-icon :icon="['fas', 'address-card']" />
+                <font-awesome-icon :icon="['fas', step === 'loading' ? 'spinner' : 'address-card']"
+                    :spin="step === 'loading'" />
                 <span>{{ t('message.address_sync_button') }}</span>
             </button>
         </Teleport>
@@ -185,8 +186,12 @@ const showValue = (value) => (value === '' || value == null ? '–' : value);
                 <button class="cancel" :disabled="step === 'executing'" @click="cancel">
                     {{ t('message.cancel') }}
                 </button>
-                <button v-if="canExecute" class="confirm" :disabled="step === 'executing'" @click="execute">
-                    {{ testMode ? t('message.address_sync_confirm_test') : t('message.address_sync_confirm') }}
+                <!-- the transfer (database write + summary mail) takes a while: show that it runs -->
+                <button v-if="canExecute" class="confirm" :class="{ busy: step === 'executing' }"
+                    :disabled="step === 'executing'" @click="execute">
+                    <font-awesome-icon v-if="step === 'executing'" :icon="['fas', 'spinner']" spin />
+                    <span>{{ step === 'executing' ? t('message.address_sync_executing')
+                        : testMode ? t('message.address_sync_confirm_test') : t('message.address_sync_confirm') }}</span>
                 </button>
             </div>
         </template>
@@ -329,9 +334,18 @@ const showValue = (value) => (value === '' || value == null ? '–' : value);
     gap: 1rem;
 
     button {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
         min-height: 4.5rem;
         margin: 0;
         font-size: 1.25rem;
+    }
+
+    // the running transfer is disabled, but must not look greyed out like an unavailable action
+    .confirm.busy:disabled {
+        opacity: 1;
+        cursor: progress;
     }
 }
 </style>
