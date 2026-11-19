@@ -1,5 +1,5 @@
 <script setup>
-import { ref, onMounted, watch, computed } from 'vue';
+import { ref, onMounted, watch, computed, provide, useId } from 'vue';
 
 const props = defineProps({
     show: {
@@ -17,8 +17,23 @@ const props = defineProps({
     type: {
         type: String,
         default: 'info'
-    }
+    },
+    // fills the whole screen (thin border, no heading space wasted): for content-rich dialogs
+    // on small (800x600) screens; the content scrolls between the edges and the button row
+    fullscreen: {
+        type: Boolean,
+        default: false,
+    },
+    hideTitle: {
+        type: Boolean,
+        default: false,
+    },
 });
+
+// Slot content can put its own buttons into the button row, left of the dialog buttons:
+// <Teleport defer :to="inject('modalFooter')">...</Teleport>
+const footerId = `modal-footer-${useId()}`;
+provide('modalFooter', `#${footerId}`);
 
 const emit = defineEmits(['cancel', 'ok', 'yes', 'no']);
 
@@ -82,15 +97,16 @@ onMounted(() => {
 </script>
 
 <template>
-    <dialog ref="modal" :class="props.type" @cancel="onDialogCancel">
+    <dialog ref="modal" :class="[props.type, { fullscreen: props.fullscreen }]" @cancel="onDialogCancel">
         <div class="modal-content">
-            <header>
+            <header v-if="!props.hideTitle">
                 <h2 class="modal-title">{{ title }}</h2>
             </header>
             <section>
                 <slot></slot>
             </section>
             <div class="modal-buttons">
+                <div :id="footerId" class="modal-buttons-start"></div>
                 <button v-for="(button, index) in normalizedButtons" :key="index" :class="button.class"
                     @click="handleButtonClick(button.event)">
                     <span class="icon" v-if="button.icon">
@@ -162,8 +178,22 @@ dialog {
     .modal-buttons {
         display: flex;
         justify-content: flex-end;
+        align-items: center;
         gap: 1rem;
         padding-top: 1rem;
+    }
+
+    // buttons teleported in by the slot content
+    .modal-buttons-start {
+        flex: 1;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.75rem;
+
+        &:empty {
+            display: none;
+        }
     }
 
     .modal-content {
@@ -171,6 +201,42 @@ dialog {
 
         header {
             padding-right: 2rem; // Space for the close button
+        }
+    }
+
+    &.fullscreen {
+        box-sizing: border-box;
+        width: 100vw;
+        height: 100vh;
+        max-width: none;
+        max-height: none;
+        margin: 0;
+        padding: 0.5rem 0.75rem;
+        border-width: 0.4rem;
+
+        .modal-content {
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+        }
+
+        // the content scrolls with the finger, the button row stays at the bottom
+        section {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            touch-action: pan-y;
+            overscroll-behavior: contain;
+        }
+
+        .modal-buttons {
+            padding-top: 0.5rem;
+            border-top: 2px solid $light-border;
+
+            button {
+                min-height: 4.5rem;
+                margin: 0;
+            }
         }
     }
 }

@@ -45,10 +45,13 @@ const availableActions = computed(() => (message.value?.actions ?? [])
     .filter((action) => messageActions[action.type])
     .map((action) => ({ ...action, def: messageActions[action.type] })));
 
-// an action shows either plain text (body) or its own component (component + props)
-const dialog = ref({ show: false, title: '', body: '', component: null, props: {}, type: 'info' });
-const showDialog = ({ title, body = '', component = null, props = {}, type = 'info' }) => {
-    dialog.value = { show: true, title, body, component: component && markRaw(component), props, type };
+// an action shows either plain text (body) or its own component (component + props);
+// fullscreen hides the title and fills the screen (for content-rich components)
+const dialog = ref({ show: false, title: '', body: '', component: null, props: {}, type: 'info', fullscreen: false });
+const showDialog = ({ title, body = '', component = null, props = {}, type = 'info', fullscreen = false }) => {
+    dialog.value = {
+        show: true, title, body, component: component && markRaw(component), props, type, fullscreen,
+    };
 };
 const closeDialog = () => {
     dialog.value.show = false;
@@ -82,7 +85,7 @@ const runAction = (action) => action.def.run(action.data, {
                 :src="`${config.backendHost}/message/html/${encodePath(message.path.split('/'))}`"></iframe>
         </template>
         <ModalDialog :show="dialog.show" :title="dialog.title" :type="dialog.type" :buttons="{ ok: true }"
-            @ok="closeDialog" @cancel="closeDialog">
+            :fullscreen="dialog.fullscreen" :hide-title="dialog.fullscreen" @ok="closeDialog" @cancel="closeDialog">
             <component v-if="dialog.component" :is="dialog.component" v-bind="dialog.props" />
             <pre v-else class="dialog-body">{{ dialog.body }}</pre>
         </ModalDialog>

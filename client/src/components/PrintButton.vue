@@ -40,17 +40,16 @@ const { printDocument, isPrinting, printed, error } = usePrintDocument();
     flex-wrap: wrap;
     align-items: center;
     gap: 0.75rem 1rem;
-    margin-bottom: 1.5rem;
 }
 
 .print-button {
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    min-height: 5rem;
+    min-height: 4.5rem;
     margin: 0;
-    padding: 1rem 1.5rem;
-    font-size: 1.5rem;
+    padding: 0.75rem 1.25rem;
+    font-size: 1.25rem;
     user-select: none;
     -webkit-tap-highlight-color: transparent;
 

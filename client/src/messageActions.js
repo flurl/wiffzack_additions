@@ -10,8 +10,9 @@
 //   message                    - the message (path, name, ...)
 //   action                     - the action ({ type, data, state }), state = persisted results
 //   reload()                   - reloads the message (e.g. after the action changed its state)
-//   showDialog({ title, body, component, props, type }) - opens the message view's dialog,
-//                              showing either the text `body` or `component` with `props`
+//   showDialog({ title, body, component, props, type, fullscreen }) - opens the message view's
+//                              dialog, showing either the text `body` or `component` with `props`;
+//                              fullscreen: no title, fills the screen (800x600 terminals)
 //
 // To add an action: add the type to ACTION_TYPES on the server, add an entry here and
 // add its label to the i18n messages in main.js (en + de).
@@ -29,6 +30,7 @@ export const messageActions = {
                 component: InvoiceInfo,
                 props: { data, messagePath: message.path, state: action.state ?? {}, onChanged: reload },
                 type: 'info',
+                fullscreen: true,
             });
         },
     },

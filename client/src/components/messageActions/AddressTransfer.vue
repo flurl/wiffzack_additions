@@ -26,6 +26,8 @@ const props = defineProps({
 
 const { t, te } = useI18n();
 const config = inject('config');
+// button row of the surrounding (fullscreen) ModalDialog, if any: the transfer button goes there
+const footer = inject('modalFooter', null);
 
 const FIELDS = ['name', 'first_name', 'last_name', 'street', 'zip', 'city'];
 
@@ -35,6 +37,9 @@ const plan = ref(null);
 const result = ref(null);
 const requestError = ref(null);
 const done = ref(props.state?.address_transfer ?? null);
+// only the start button (in the dialog's button row) is shown: the section itself stays hidden
+const onlyButton = computed(() => footer && !done.value && (step.value === 'idle' || step.value === 'loading')
+    && !requestError.value);
 
 // on small screens (800x600) the preview/result appears below the visible part of the
 // scrolling dialog: bring it into view
@@ -103,22 +108,27 @@ const showValue = (value) => (value === '' || value == null ? '–' : value);
 </script>
 
 <template>
-    <!-- while it only holds the button, the whole section is pinned to the bottom of the
+    <!-- the start button goes into the dialog's button row if there is one; otherwise, while
+         the section only holds the button, the whole section is pinned to the bottom of the
          scrolling dialog (a sticky element can't leave its parent), so the button is visible
          even with long invoices on 800x600 screens -->
-    <section ref="section" class="address-transfer"
-        :class="{ 'pinned': !done && (step === 'idle' || step === 'loading') }">
+    <section ref="section" class="address-transfer" :class="{
+        'pinned': !footer && !done && (step === 'idle' || step === 'loading'),
+        'hidden': onlyButton,
+    }">
         <!-- already transferred: no second insert/update from this message -->
         <p v-if="done && step !== 'result'" class="status done">
             <font-awesome-icon :icon="['fas', 'check']" />
             {{ t('message.address_sync_done', { wz_id: done.wz_id }) }}
         </p>
 
-        <button v-else-if="step === 'idle' || step === 'loading'" class="transfer-button"
-            :disabled="step === 'loading'" @click="loadPreview">
-            <font-awesome-icon :icon="['fas', 'address-card']" />
-            <span>{{ t('message.address_sync_button') }}</span>
-        </button>
+        <Teleport v-else-if="step === 'idle' || step === 'loading'" defer :to="footer" :disabled="!footer">
+            <button class="transfer-button" :class="{ 'in-footer': footer }" :disabled="step === 'loading'"
+                @click="loadPreview">
+                <font-awesome-icon :icon="['fas', 'address-card']" />
+                <span>{{ t('message.address_sync_button') }}</span>
+            </button>
+        </Teleport>
 
         <template v-else>
             <p v-if="testMode && step !== 'result'" class="status test-mode">{{ t('message.address_sync_test_mode') }}</p>
@@ -192,6 +202,10 @@ const showValue = (value) => (value === '' || value == null ? '–' : value);
     border-top: 2px solid $light-border;
     background-color: white;
 
+    &.hidden {
+        display: none;
+    }
+
     &.pinned {
         position: sticky;
         bottom: 0;
@@ -212,6 +226,30 @@ const showValue = (value) => (value === '' || value == null ? '–' : value);
     min-height: 4.5rem;
     margin: 0;
     font-size: 1.4rem;
+    // orange call to action: the address still has to be transferred
+    font-weight: bold;
+    background-color: $light-warning;
+    border-color: color.scale($light-warning, $lightness: -40%);
+
+    // overrides the global button hover/active colours (hover sticks on touch screens)
+    &:hover,
+    &:active {
+        background-color: $light-warning;
+    }
+
+    &:active {
+        filter: brightness(0.85);
+    }
+
+    &:disabled {
+        opacity: 0.6;
+    }
+
+    &.in-footer {
+        width: auto;
+        padding: 0.75rem 1.25rem;
+        font-size: 1.25rem;
+    }
 }
 
 .status {
