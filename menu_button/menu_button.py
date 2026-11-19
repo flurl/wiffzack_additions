@@ -55,7 +55,7 @@ FRONTEND_URLS: dict[str, str] = {
     "tallied_articles": "/data_table/{client}/tallied_articles",
     "latest_tallied_articles": "/data_table/{client}/latest_tallied_articles",
     "wardrobe_sales": "/data_table/wardrobe_sales",
-    "messages": "/message/list",
+    "messages": "/message/list?terminal={client}",
     "invoices_dlg": "/invoices?terminal={client}",
     "recipes": "/data_table/recipe/list?groupByColumn=0",
     "request_restart": "/api/restart",
@@ -200,7 +200,7 @@ class MenuButton(object):
 
     def show_messages(self) -> None:
         self.open_browser(
-            f"http://{WEB_SERVER}{FRONTEND_URLS['messages']}")
+            f"http://{WEB_SERVER}{FRONTEND_URLS['messages'].format(client=CLIENT_NAME)}")
 
     def show_recipes(self) -> None:
         self.open_browser(
@@ -212,8 +212,10 @@ class MenuButton(object):
         url: str = f"http://{WEB_SERVER}{BACKEND_URLS['print_documents']}"
         try:
             with urllib.request.urlopen(url, timeout=5) as response:
-                json_data: dict[str, Any] = json.loads(response.read().decode('utf-8'))
-            names: list[str] = json_data.get("data", []) if json_data.get("success") else []
+                json_data: dict[str, Any] = json.loads(
+                    response.read().decode('utf-8'))
+            names: list[str] = json_data.get(
+                "data", []) if json_data.get("success") else []
         except Exception as e:
             self.print_menu.add_command(label=f"Server nicht erreichbar: {e}",
                                         state="disabled", font=("Helvetica", 18, "bold"))
@@ -223,7 +225,8 @@ class MenuButton(object):
                                         state="disabled", font=("Helvetica", 18, "bold"))
         for name in names:
             self.print_menu.add_command(label=name, underline=0,
-                                        command=lambda n=name: self.print_document(n),
+                                        command=lambda n=name: self.print_document(
+                                            n),
                                         font=("Helvetica", 18, "bold"))
 
     def print_document(self, name: str) -> None:
@@ -235,7 +238,8 @@ class MenuButton(object):
             headers={"Content-Type": "application/json"}, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
-                json_data: dict[str, Any] = json.loads(response.read().decode('utf-8'))
+                json_data: dict[str, Any] = json.loads(
+                    response.read().decode('utf-8'))
         except Exception as e:
             messagebox.showerror(  # type: ignore
                 "Drucken", f"Fehler bei der Verbindung zum Server: {e}")
