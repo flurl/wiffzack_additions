@@ -41,15 +41,18 @@ const items = computed(() => Array.isArray(invoice.value.items) ? invoice.value.
 
 // date and time are pre-formatted strings, e.g. "Do. 26.11.2026" and "23:00"
 const when = computed(() => [props.data.date, props.data.time].filter(Boolean).join(', '));
-// the invoice address replaces the organizer for display, if present
+// the invoice address replaces the organizer (and the organizer's address) for display, if present
 const party = computed(() => {
     const source = invoiceAddress.value ?? organizer.value;
+    const organizerAddress = organizer.value.address;
+    const address = invoiceAddress.value
+        ?? (organizerAddress && typeof organizerAddress === 'object' && !Array.isArray(organizerAddress) ? organizerAddress : {});
     return {
         label: invoiceAddress.value ? t('message.invoice_address') : t('message.invoice_organizer'),
         name: source.name,
         person: [source.first_name, source.last_name].filter(Boolean).join(' '),
-        street: invoiceAddress.value?.street,
-        place: invoiceAddress.value ? [invoiceAddress.value.zip, invoiceAddress.value.city].filter(Boolean).join(' ') : '',
+        street: address.street,
+        place: [address.zip, address.city].filter(Boolean).join(' '),
     };
 });
 
