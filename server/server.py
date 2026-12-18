@@ -747,6 +747,18 @@ def get_checklist_history(master_id: int) -> Response:
     return mk_response([asdict(c) for c in checklists])
 
 
+@app.route("/api/checklist/shifts_without_checklist", methods=["GET"])
+def get_shifts_without_checklist() -> Response:
+    """Read-only check: shifts of the last month without closed start/end checklists."""
+    dbConn: DatabaseConnection = get_db().connection
+    checklist_config: dict[str, Any] = config.get("checklist", {})
+    findings: list[checklist.ShiftChecklistFinding] = checklist.find_shifts_without_checklists(
+        dbConn,
+        months=int(checklist_config.get("shift_check_months", 1)),
+        tolerance_mins=int(checklist_config.get("shift_check_tolerance_mins", 60)))
+    return mk_response([asdict(f) for f in findings], heading="Dienste ohne Checkliste")
+
+
 @app.route("/api/checklist/close/<int:checklist_id>", methods=["GET"])
 def close_checklist(checklist_id: int) -> Response:
     dbConn: DatabaseConnection = get_db().connection

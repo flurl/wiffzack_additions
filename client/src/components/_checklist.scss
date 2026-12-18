@@ -1,0 +1,320 @@
+// Shared layout of ChecklistDialog.vue and ChecklistReviewDialog.vue (used inside their scoped styles).
+// Everything fits on an 800x600 screen: the page itself never scrolls, the lists scroll on their own.
+@use "sass:color";
+@use "../assets/variables" as *;
+
+.wrapper {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+}
+
+.checklists-wrapper {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: row;
+    border-top: 1px solid $light-border;
+}
+
+button {
+    padding: 10px 16px;
+    margin: 0;
+
+    // the global .confirm/.delete colours would otherwise hide the disabled state
+    &:disabled {
+        background-color: #ccc;
+        color: #777;
+        cursor: default;
+    }
+}
+
+input {
+    padding: 8px 10px;
+    margin: 0;
+    min-height: 44px;
+}
+
+.hint {
+    color: color.scale($light-text, $lightness: 40%);
+    font-style: italic;
+    padding: 0.5rem;
+
+    &.centered {
+        margin: auto;
+        text-align: center;
+    }
+}
+
+.category {
+    display: block;
+    font-size: 70%;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: color.scale($light-text, $lightness: 30%);
+}
+
+// selectable lists in the left column(s)
+.master-list,
+.history-list {
+    flex: 0 0 30%;
+    overflow-y: auto;
+    border-right: 1px solid $light-border;
+
+    ul {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+    }
+
+    li {
+        padding: 0.6rem 0.75rem;
+        border-bottom: 1px solid color.scale($light-border, $lightness: 70%);
+        background-color: color.scale($light-button-background, $lightness: 30%);
+        border-left: 0.4rem solid transparent;
+        cursor: pointer;
+
+        &:nth-child(even) {
+            background-color: $light-button-background;
+        }
+
+        &.selected {
+            background-color: $light-highlight;
+            border-left-color: $light-info;
+            font-weight: bold;
+        }
+    }
+
+    .name {
+        display: block;
+    }
+}
+
+.new-master-btn {
+    width: 100%;
+    border-radius: 0;
+    border-width: 0 0 1px 0;
+}
+
+.checklist-detail {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background-color: $light-highlight;
+}
+
+.detail-header {
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid color.scale($light-border, $lightness: 70%);
+
+    h2 {
+        font-size: 120%;
+    }
+}
+
+.detail-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0.5rem 0.75rem;
+
+    h3 {
+        font-size: 100%;
+        margin-bottom: 0.25rem;
+    }
+}
+
+.detail-footer {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    border-top: 1px solid color.scale($light-border, $lightness: 70%);
+
+    .spacer {
+        flex: 1;
+    }
+
+    button {
+        white-space: nowrap;
+    }
+
+    // single button (complete mode): use the full width, it is the main action
+    > button:only-child {
+        flex: 1;
+    }
+}
+
+.progress {
+    height: 0.5rem;
+    margin-top: 0.4rem;
+    background-color: color.scale($light-border, $lightness: 85%);
+    border-radius: 0.25rem;
+    overflow: hidden;
+
+    .progress-bar {
+        height: 100%;
+        background-color: $light-confirm;
+        transition: width 0.3s ease;
+    }
+}
+
+.summary {
+    font-size: 80%;
+    margin-top: 0.25rem;
+}
+
+.start-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+    padding-top: 2rem;
+}
+
+// answers (complete + review)
+.answer-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+
+    li {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.4rem 0.5rem;
+        margin-bottom: 0.4rem;
+        border-radius: 5px;
+        background-color: $light-background;
+        border-left: 0.4rem solid transparent;
+
+        &.pending {
+            background-color: color.scale($light-warning, $lightness: 75%);
+            border-left-color: $light-warning;
+        }
+
+        &.done {
+            border-left-color: $light-confirm;
+        }
+
+        &.skipped {
+            border-left-color: $light-cancel;
+        }
+    }
+
+    .question {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .answer-buttons {
+        display: flex;
+        gap: 0.4rem;
+        flex-shrink: 0;
+    }
+
+    .btn_done.selected {
+        background-color: $light-confirm;
+        color: #fff;
+    }
+
+    .btn_skip.selected {
+        background-color: $light-cancel;
+        color: #fff;
+    }
+
+    .state {
+        flex-shrink: 0;
+        font-weight: bold;
+
+        &.done {
+            color: $light-confirm;
+        }
+
+        &.skipped {
+            color: $light-cancel;
+        }
+
+        &.pending {
+            color: color.scale($light-warning, $lightness: -30%);
+        }
+    }
+}
+
+// edit mode
+.master-fields {
+    display: flex;
+    align-items: flex-end;
+    gap: 0.5rem;
+
+    label {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-width: 0;
+        font-size: 80%;
+
+        input {
+            width: 100%;
+        }
+    }
+}
+
+.icon-btn {
+    padding: 10px 14px;
+    min-width: 0;
+}
+
+.question-list {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+
+    li {
+        display: flex;
+        align-items: center;
+        gap: 0.3rem;
+        margin-bottom: 0.3rem;
+    }
+
+    .number {
+        width: 2rem;
+        text-align: right;
+        flex-shrink: 0;
+    }
+
+    input {
+        flex: 1;
+        min-width: 0;
+    }
+}
+
+.unsaved {
+    font-size: 80%;
+    font-style: italic;
+    color: color.scale($light-warning, $lightness: -30%);
+}
+
+.form-grid {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    align-items: center;
+    gap: 0.5rem 1rem;
+    min-width: 25rem;
+}
+
+.status-badge {
+    display: inline-block;
+    font-size: 70%;
+    padding: 0.1rem 0.4rem;
+    border-radius: 0.25rem;
+    margin-left: 0.3rem;
+    vertical-align: middle;
+    background-color: color.scale($light-warning, $lightness: 50%);
+
+    &.closed {
+        background-color: color.scale($light-confirm, $lightness: 70%);
+    }
+}

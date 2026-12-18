@@ -51,6 +51,7 @@ CREATE TABLE [dbo].[checklists](
 	[chk_datum] [datetime] NOT NULL,
 	[chk_completed] [bit] NOT NULL,
 	[chk_master_name] [varchar](255) NOT NULL,
+	[chk_master_id] [int] NULL,
  CONSTRAINT [PK_checklists] PRIMARY KEY CLUSTERED 
 (
 	[chk_id] ASC
@@ -59,6 +60,10 @@ CREATE TABLE [dbo].[checklists](
 GO
 
 ALTER TABLE [dbo].[checklists] ADD  CONSTRAINT [DF_checklists_chk_completed]  DEFAULT ((0)) FOR [chk_completed]
+GO
+
+CREATE NONCLUSTERED INDEX [IX_checklists_master_id_datum]
+    ON [dbo].[checklists] ([chk_master_id], [chk_datum])
 GO
 
 

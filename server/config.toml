@@ -22,6 +22,10 @@ url = "http://192.168.202.1/alarm_trigger.php?location={location}"
 [checklist]
 # a new checklist expires after that amount of minutes
 expiry_mins = 30
+# "Dienste ohne Checkliste" (review screen): period to check and allowed distance of the
+# closed checklists from the first/last invoice of a shift
+shift_check_months = 1
+shift_check_tolerance_mins = 60
 
 
 [mail]

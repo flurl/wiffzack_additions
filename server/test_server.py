@@ -11,7 +11,7 @@ from flask import Flask, Response
 import pytest
 
 import server
-from datetime import date
+from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 
 import pymssql
@@ -2227,4 +2227,189 @@ def test_escpos_parser_rot_tag():
     parser.feed('<font face="a"><p>| <rot>N</rot> |</p></font>')
     assert b"| \x1bV\x01N\x1bV\x00 |\n" in parser.output
 
+# endregion
+
+
+# region shift check ("Dienste ohne Checkliste")
+class FakeShiftCheckConnection:
+    """Answers the shift check's SELECTs by query content and records every statement."""
+
+    def __init__(self, shifts, checklists, masters):
+        self.shifts = shifts
+        self.checklists = checklists
+        self.masters = masters
+        self.queries = []
+
+    def execute_query(self, query, params=()):
+        self.queries.append(" ".join(query.split()))
+        if "journal_checkpoints" in query:
+            return self.shifts
+        if "FROM checklists c" in query:
+            return self.checklists
+        if "FROM checklist_master" in query:
+            return self.masters
+        raise AssertionError(f"unexpected query: {query}")
+
+    def commit(self):
+        raise AssertionError("the shift check must not commit")
+
+
+def _shift_check(monkeypatch, shifts, checklists, masters=None):
+    # checklist times are UTC; pretend the local time zone is UTC+1 (CET)
+    monkeypatch.setattr(checklist, "_utc_to_local", lambda dt: dt + timedelta(hours=1))
+    conn = FakeShiftCheckConnection(
+        shifts, checklists, masters or [(1, "Dienstbeginn", "bar1"), (2, "Dienstende", "bar1")])
+    findings = checklist.find_shifts_without_checklists(conn, months=1, tolerance_mins=60)
+    return findings, conn
+
+
+SHIFT_BAR1 = (2260, "2026-12-04", "bar1", datetime(2026, 12, 4, 20, 0), datetime(2026, 12, 5, 2, 0))
+
+
+# A shift with one closed checklist near the first and another near the last invoice is fine:
+# no finding. The checklist times are UTC and must be converted (+1h) before comparing.
+def test_shift_check_complete_shift_has_no_finding(monkeypatch):
+    findings, _ = _shift_check(monkeypatch, [SHIFT_BAR1], [
+        (1, datetime(2026, 12, 4, 18, 30), "bar1"),  # 19:30 local, 30 min before the first
+        (2, datetime(2026, 12, 5, 1, 45), "bar1"),   # 02:45 local, 45 min after the last
+    ])
+    assert findings == []
+
+
+# Without any closed checklist both the start and the end checklist are reported missing.
+def test_shift_check_reports_missing_checklists(monkeypatch):
+    findings, _ = _shift_check(monkeypatch, [SHIFT_BAR1], [])
+    assert findings == [checklist.ShiftChecklistFinding(
+        checkpoint_id=2260, checkpoint_date="2026-12-04", waiter="bar1",
+        first_invoice="2026-12-04T20:00:00", last_invoice="2026-12-05T02:00:00",
+        start_checklist_found=False, end_checklist_found=False)]
+
+
+# A checklist just outside the +/-1h window does not count (here 61 min before the first invoice);
+# a closed checklist of another category does not count either.
+def test_shift_check_ignores_checklists_outside_window_or_category(monkeypatch):
+    findings, _ = _shift_check(monkeypatch, [SHIFT_BAR1], [
+        (1, datetime(2026, 12, 4, 17, 59), "bar1"),  # 18:59 local
+        (2, datetime(2026, 12, 5, 1, 0), "bar2"),    # right time, wrong category
+    ])
+    assert len(findings) == 1
+    assert not findings[0].start_checklist_found
+    assert not findings[0].end_checklist_found
+
+
+# A short shift where one checklist lies near both invoices needs a second, different checklist:
+# the start counts as found, the end as missing.
+def test_shift_check_one_checklist_cannot_cover_start_and_end(monkeypatch):
+    short_shift = (2261, "2026-12-05", "bar1", datetime(2026, 12, 5, 22, 0),
+                   datetime(2026, 12, 5, 22, 30))
+    findings, _ = _shift_check(monkeypatch, [short_shift], [
+        (1, datetime(2026, 12, 5, 21, 10), "bar1"),  # 22:10 local, near both invoices
+    ])
+    assert len(findings) == 1
+    assert findings[0].start_checklist_found
+    assert not findings[0].end_checklist_found
+
+
+# Waiters that are no checklist category (e.g. a manager account) can never pass, so they are
+# left out instead of being reported for every shift.
+def test_shift_check_skips_waiters_without_checklists(monkeypatch):
+    chef_shift = (2259, "2026-12-02", "Chef/in", datetime(2026, 12, 2, 19, 0),
+                  datetime(2026, 12, 2, 19, 0))
+    findings, conn = _shift_check(monkeypatch, [chef_shift], [])
+    assert findings == []
+    assert not any("FROM checklists c" in q for q in conn.queries)
+
+
+# The check must never write to the Wiffzack database: every statement is a SELECT.
+def test_shift_check_only_reads(monkeypatch):
+    _, conn = _shift_check(monkeypatch, [SHIFT_BAR1], [])
+    assert conn.queries
+    assert all(q.upper().startswith("SELECT") for q in conn.queries)
+
+
+# The endpoint passes period and tolerance from [checklist] config and returns the findings.
+@pytest.mark.usefixtures("mock_db_for_checklist_tests")
+def test_api_shifts_without_checklist(monkeypatch):
+    finding = checklist.ShiftChecklistFinding(
+        checkpoint_id=1, checkpoint_date="2026-12-04", waiter="bar1",
+        first_invoice="2026-12-04T20:00:00", last_invoice="2026-12-05T02:00:00",
+        start_checklist_found=True, end_checklist_found=False)
+    calls = []
+
+    def fake_find(db, months, tolerance_mins):
+        calls.append((months, tolerance_mins))
+        return [finding]
+
+    monkeypatch.setattr(server.checklist, "find_shifts_without_checklists", fake_find)
+    monkeypatch.setitem(server.config, "checklist",
+                        {"shift_check_months": 2, "shift_check_tolerance_mins": 30})
+    with server.app.test_client() as client:
+        resp = client.get("/api/checklist/shifts_without_checklist",
+                          headers={"Accept": "application/json"})
+    data = resp.get_json()
+    assert data["success"] is True
+    assert data["data"][0]["waiter"] == "bar1"
+    assert data["data"][0]["end_checklist_found"] is False
+    assert calls == [(2, 30)]
+# endregion
+
+
+# region checklists belong to their master by id
+class RecordingConnection:
+    """Records statements; answers every query with `rows`."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.calls = []
+
+    def execute_query(self, query, params=()):
+        self.calls.append((" ".join(query.split()), tuple(params)))
+        return self.rows
+
+    def commit(self):
+        pass
+
+
+# A new checklist stores the id of the master it was created from (chm_id), so bars whose
+# masters share a name ("Dienstbeginn") no longer share their checklists.
+def test_create_checklist_from_master_stores_master_id():
+    conn = RecordingConnection([(7, datetime(2026, 12, 18, 20, 0), False, "Dienstbeginn")])
+    checklist.create_checklist_from_master(conn, 9)
+    insert, params = conn.calls[0]
+    assert "insert into checklists (chk_datum, chk_completed, chk_master_name, chk_master_id)" in insert
+    assert "select getutcdate(), 0, chm_name, chm_id from checklist_master where chm_id = %s" in insert
+    assert params == (9,)
+
+
+# The open/closed checklist of a master is looked up by chk_master_id; only checklists from
+# before the migration (chk_master_id NULL) fall back to the shared name.
+def test_get_latest_checklist_matches_master_id_with_name_fallback():
+    conn = RecordingConnection([(7, datetime(2026, 12, 18, 20, 0), False, "Dienstbeginn")])
+    result = checklist.get_latest_checklist(conn, 9, 30, 0)
+    query, params = conn.calls[0]
+    assert ("(chk_master_id = %s or (chk_master_id is null and chk_master_name = "
+            "(select chm_name from checklist_master where chm_id = %s)))") in query
+    assert params == (9, 9, 30, 0)
+    assert result.id == 7
+
+
+# The review history of a master uses the same id match with name fallback.
+def test_get_checklist_history_matches_master_id_with_name_fallback():
+    conn = RecordingConnection([(7, datetime(2026, 12, 18, 20, 0), True, "Dienstbeginn")])
+    history = checklist.get_checklist_history(conn, 9)
+    query, params = conn.calls[0]
+    assert "chk_master_id = %s or (chk_master_id is null" in query
+    assert params == (9, 9)
+    assert [c.id for c in history] == [7]
+
+
+# The shift check maps a checklist to the category of its master by id; checklists without
+# chk_master_id still map by name (to every category with a master of that name).
+def test_shift_check_maps_checklists_by_master_id():
+    conn = RecordingConnection([])
+    checklist.get_closed_checklists_by_category(
+        conn, datetime(2026, 12, 1), datetime(2026, 12, 18))
+    query, _ = conn.calls[0]
+    assert ("JOIN checklist_master m ON m.chm_id = c.chk_master_id "
+            "OR (c.chk_master_id IS NULL AND m.chm_name = c.chk_master_name)") in query
 # endregion
