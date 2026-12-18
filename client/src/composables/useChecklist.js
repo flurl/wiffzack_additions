@@ -1,213 +1,234 @@
 // src/composables/useChecklist.js
 import { ref, inject, watch } from 'vue';
 import axios from 'axios';
-import { useI18n } from 'vue-i18n';
 
+/**
+ * Shared state + API calls for the checklist screens.
+ *
+ * mode: 'complete' (fill in checklists), 'edit' (maintain masters/questions) or 'review' (history).
+ * The watchers below load whatever the current mode needs when the selected master changes.
+ */
 export function useChecklist(options = {}) {
     const { mode, checklistCategory, currentChecklistMaster } = options;
 
-    const { t } = useI18n();
     const config = inject('config');
+    const api = (path) => `${config.backendHost}/api/checklist/${path}`;
 
     const checklistMasters = ref([]);
     const isLoading = ref(false);
     const error = ref(null);
 
     const checklistMasterQuestions = ref([]);
+    const deletedQuestionIds = ref([]);
     const currentChecklistId = ref(null);
     const checklistAnswers = ref([]);
-    // from useChecklistReview
     const checklistHistory = ref([]);
-    //const selectedChecklist = ref(null);
 
+    // count running requests, so nested/parallel requests don't switch the spinner off early
+    let runningRequests = 0;
+
+    // runs requestFunc with loading/error handling; returns true on success
     const executeRequest = async (requestFunc) => {
+        runningRequests++;
         isLoading.value = true;
         error.value = null;
         try {
             await requestFunc();
+            return true;
         } catch (err) {
             error.value = err.message || 'An error occurred.';
             console.error(err);
+            return false;
         } finally {
-            isLoading.value = false;
+            runningRequests--;
+            isLoading.value = runningRequests > 0;
         }
     };
 
-    const fetchChecklistMasters = async () => {
-        await executeRequest(async () => {
-            let url = checklistCategory?.value
-                ? `${config.backendHost}/api/checklist/master/list/category/${checklistCategory.value}`
-                : `${config.backendHost}/api/checklist/master/list`;
-            const response = await axios.get(url);
-            checklistMasters.value = response.data?.data && Array.isArray(response.data.data) ? response.data.data : [];
-        });
-    };
+    const asArray = (response) => (Array.isArray(response.data?.data) ? response.data.data : []);
 
+    const fetchChecklistMasters = () => executeRequest(async () => {
+        const url = checklistCategory?.value
+            ? api(`master/list/category/${encodeURIComponent(checklistCategory.value)}`)
+            : api('master/list');
+        checklistMasters.value = asArray(await axios.get(url));
+    });
+
+    // returns the new master's id, or null on failure
     const createNewChecklistMaster = async (name, category) => {
+        let newId = null;
         await executeRequest(async () => {
-            const response = await axios.post(`${config.backendHost}/api/checklist/master/new`, { name, category });
-            if (response.data?.success) {
-                await fetchChecklistMasters();
-            }
+            const response = await axios.post(api('master/new'), { name, category });
+            if (!response.data?.success) throw new Error('Creating the checklist failed.');
+            newId = response.data.data?.id ?? null;
+            await fetchChecklistMasters();
         });
+        return newId;
     };
 
-    const updateChecklistMaster = async (master) => {
-        await executeRequest(async () => {
-            await axios.post(`${config.backendHost}/api/checklist/master/update/${master.id}`, {
-                name: master.name,
-                category: master.category
-            });
+    const updateChecklistMaster = (master) => executeRequest(async () => {
+        await axios.post(api(`master/update/${master.id}`), {
+            name: master.name,
+            category: master.category,
         });
-    };
+    });
 
-    const deleteChecklistMaster = async (master) => {
-        if (window.confirm(t('message.confirm_delete_checklist', { name: master.name }))) {
-            await executeRequest(async () => {
-                const response = await axios.get(`${config.backendHost}/api/checklist/master/delete/${master.id}`);
-                if (response.data?.success) {
-                    await fetchChecklistMasters();
-                    if (currentChecklistMaster.value?.id === master.id) {
-                        currentChecklistMaster.value = null;
-                    }
-                }
-            });
+    // no confirmation here: the calling component asks the user first
+    const deleteChecklistMaster = (master) => executeRequest(async () => {
+        const response = await axios.get(api(`master/delete/${master.id}`));
+        if (!response.data?.success) throw new Error('Deleting the checklist failed.');
+        if (currentChecklistMaster.value?.id === master.id) {
+            currentChecklistMaster.value = null;
         }
-    };
+        await fetchChecklistMasters();
+    });
 
     const fetchChecklistMasterQuestions = async () => {
-        if (!currentChecklistMaster.value?.id) return;
+        const masterId = currentChecklistMaster.value?.id;
+        if (!masterId) return;
         await executeRequest(async () => {
-            const response = await axios.get(`${config.backendHost}/api/checklist/master/${currentChecklistMaster.value.id}/questions`);
-            checklistMasterQuestions.value = response.data?.data && Array.isArray(response.data.data) ? response.data.data : [];
+            const questions = asArray(await axios.get(api(`master/${masterId}/questions`)));
+            // ignore late answers for a master that is no longer selected
+            if (currentChecklistMaster.value?.id !== masterId) return;
+            deletedQuestionIds.value = [];
+            checklistMasterQuestions.value = questions;
         });
     };
 
+    const removeChecklistMasterQuestion = (question) => {
+        const index = checklistMasterQuestions.value.indexOf(question);
+        if (index === -1) return;
+        checklistMasterQuestions.value.splice(index, 1);
+        if (question.id !== undefined) {
+            deletedQuestionIds.value.push(question.id);
+        }
+    };
+
+    // saves order/text of all questions, creates new ones and deletes removed (or emptied) ones
     const saveChecklistMasterQuestions = async () => {
-        await executeRequest(async () => {
+        const masterId = currentChecklistMaster.value?.id;
+        if (!masterId) return false;
+        const success = await executeRequest(async () => {
+            for (const id of deletedQuestionIds.value) {
+                await axios.get(api(`question/delete/${id}`));
+            }
+            deletedQuestionIds.value = [];
             let order = 0;
             for (const question of checklistMasterQuestions.value) {
-                question.order = order++;
-                if (question.text.trim() !== '') {
+                const text = question.text.trim();
+                if (text === '') {
                     if (question.id !== undefined) {
-                        await axios.post(`${config.backendHost}/api/checklist/question/update/${question.id}`, question);
-                    } else {
-                        await axios.post(`${config.backendHost}/api/checklist/question/new`, {
-                            ...question,
-                            master_id: currentChecklistMaster.value.id
-                        });
+                        await axios.get(api(`question/delete/${question.id}`));
                     }
-                } else if (question.id !== undefined) {
-                    await axios.get(`${config.backendHost}/api/checklist/question/delete/${question.id}`);
+                    continue;
+                }
+                const payload = { text, order: order++, master_id: masterId };
+                if (question.id !== undefined) {
+                    await axios.post(api(`question/update/${question.id}`), payload);
+                } else {
+                    await axios.post(api('question/new'), payload);
                 }
             }
-            await fetchChecklistMasterQuestions();
         });
-    };
-
-    const createNewChecklist = async () => {
-        if (!currentChecklistMaster.value?.id) return;
-        await executeRequest(async () => {
-            await axios.get(`${config.backendHost}/api/checklist/new_from_master/${currentChecklistMaster.value.id}`);
-            await fetchLatestChecklist();
-        });
+        // reload in any case, so the list shows what is really stored
+        await fetchChecklistMasterQuestions();
+        return success;
     };
 
     const fetchLatestChecklist = async () => {
-        if (!currentChecklistMaster.value?.id) return;
+        const masterId = currentChecklistMaster.value?.id;
+        if (!masterId) return;
         await executeRequest(async () => {
-            const response = await axios.get(`${config.backendHost}/api/checklist/latest/${currentChecklistMaster.value.id}`);
+            const response = await axios.get(api(`latest/${masterId}`));
+            if (currentChecklistMaster.value?.id !== masterId) return;
             currentChecklistId.value = response.data?.success ? response.data.data.id : null;
         });
     };
 
-    const closeChecklist = async () => {
-        if (!currentChecklistId.value) {
-            error.value = 'No checklist selected to close.';
-            return false;
-        }
-        let success = false;
-        await executeRequest(async () => {
-            const response = await axios.get(`${config.backendHost}/api/checklist/close/${currentChecklistId.value}`);
-            if (response.data?.success) {
-                await fetchLatestChecklist();
-                success = true;
-            }
+    const createNewChecklist = async () => {
+        const masterId = currentChecklistMaster.value?.id;
+        if (!masterId) return false;
+        const success = await executeRequest(async () => {
+            await axios.get(api(`new_from_master/${masterId}`));
         });
+        await fetchLatestChecklist();
         return success;
     };
 
+    const closeChecklist = async () => {
+        const checklistId = currentChecklistId.value;
+        if (!checklistId) return false;
+        let closed = false;
+        await executeRequest(async () => {
+            const response = await axios.get(api(`close/${checklistId}`));
+            closed = !!response.data?.success;
+        });
+        if (closed) {
+            await fetchLatestChecklist();
+        }
+        return closed;
+    };
+
     const fetchChecklistAnswers = async () => {
-        //const checklistId = mode.value === 'review' ? selectedChecklist.value?.id : currentChecklistId.value;
         const checklistId = currentChecklistId.value;
         if (!checklistId) {
             checklistAnswers.value = [];
             return;
         }
         await executeRequest(async () => {
-            const response = await axios.get(`${config.backendHost}/api/checklist/answers/${checklistId}`);
-            checklistAnswers.value = response.data?.data && Array.isArray(response.data.data) ? response.data.data : [];
+            const answers = asArray(await axios.get(api(`answers/${checklistId}`)));
+            if (currentChecklistId.value !== checklistId) return;
+            checklistAnswers.value = answers;
         });
     };
 
     const fetchChecklistHistory = async () => {
-        if (!currentChecklistMaster.value?.id) return;
-        const response = await axios.get(`${config.backendHost}/api/checklist/history/${currentChecklistMaster.value.id}`);
-        checklistHistory.value = response.data?.data && Array.isArray(response.data.data) ? response.data.data : [];
-    };
-
-    const updateChecklistAnswer = async (answer, choice) => {
-        answer.choice = answer.choice !== choice ? choice : null;
+        const masterId = currentChecklistMaster.value?.id;
+        if (!masterId) return;
         await executeRequest(async () => {
-            const response = await axios.post(`${config.backendHost}/api/checklist/answer/update/${answer.id}`, {
-                choice: answer.choice,
-                checklist_id: answer.checklist_id,
-                question_text: answer.question_text
-            });
-            if (response.data?.success) {
-                await fetchChecklistAnswers();
-            }
+            const history = asArray(await axios.get(api(`history/${masterId}`)));
+            if (currentChecklistMaster.value?.id !== masterId) return;
+            checklistHistory.value = history;
         });
     };
 
+    // tapping the already selected choice again resets the answer to "open"
+    const updateChecklistAnswer = async (answer, choice) => {
+        const previous = answer.choice;
+        answer.choice = previous !== choice ? choice : null;
+        const success = await executeRequest(async () => {
+            const response = await axios.post(api(`answer/update/${answer.id}`), {
+                choice: answer.choice,
+                checklist_id: answer.checklist_id,
+                question_text: answer.question_text,
+            });
+            if (!response.data?.success) throw new Error('Saving the answer failed.');
+        });
+        if (!success) {
+            answer.choice = previous; // show the state that is actually stored
+        }
+    };
+
     watch(currentChecklistMaster, (newMaster) => {
+        // clear the old master's data right away, so it is never shown under the new title
         if (mode.value === 'edit') {
-            if (newMaster?.id) {
-                fetchChecklistMasterQuestions();
-            } else {
-                checklistMasterQuestions.value = [];
-            }
+            checklistMasterQuestions.value = [];
+            deletedQuestionIds.value = [];
+            if (newMaster?.id) fetchChecklistMasterQuestions();
         } else if (mode.value === 'review') {
-            if (newMaster?.id) {
-                fetchChecklistHistory();
-            } else {
-                checklistHistory.value = [];
-            }
+            checklistHistory.value = [];
+            currentChecklistId.value = null;
+            if (newMaster?.id) fetchChecklistHistory();
         } else { // 'complete' mode
-            if (newMaster?.id) {
-                fetchLatestChecklist();
-            } else {
-                currentChecklistId.value = null;
-            }
+            currentChecklistId.value = null;
+            if (newMaster?.id) fetchLatestChecklist();
         }
     });
 
     watch(currentChecklistId, (newId) => {
-        if (newId) {
-            fetchChecklistAnswers();
-        } else {
-            checklistAnswers.value = [];
-        }
+        checklistAnswers.value = [];
+        if (newId) fetchChecklistAnswers();
     });
-
-    /*watch(selectedChecklist, (newChecklist) => {
-        if (mode.value !== 'review') return;
-        if (newChecklist?.id) {
-            fetchChecklistAnswers();
-        } else {
-            checklistAnswers.value = [];
-        }
-    });*/
 
     return {
         // State
@@ -218,7 +239,6 @@ export function useChecklist(options = {}) {
         checklistAnswers,
         currentChecklistId,
         checklistHistory,
-        //selectedChecklist,
 
         // Methods
         fetchChecklistMasters,
@@ -226,6 +246,7 @@ export function useChecklist(options = {}) {
         updateChecklistMaster,
         deleteChecklistMaster,
         fetchChecklistMasterQuestions,
+        removeChecklistMasterQuestion,
         saveChecklistMasterQuestions,
         createNewChecklist,
         closeChecklist,
