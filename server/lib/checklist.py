@@ -1,6 +1,6 @@
 from dataclasses import dataclass
-from datetime import datetime
-from typing import LiteralString, Optional, TYPE_CHECKING
+from datetime import date, datetime, timedelta, timezone
+from typing import LiteralString, NamedTuple, Optional, TYPE_CHECKING
 if TYPE_CHECKING:
     from wiffzack.db_connection import DatabaseConnection
     from wiffzack.types import DBResult
@@ -39,9 +39,9 @@ class ChecklistAnswer:
 
 def create_checklist_from_master(db: "DatabaseConnection", master_id: int) -> Checklist:
     query: LiteralString = """
-        insert into checklists (chk_datum, chk_completed, chk_master_name)
+        insert into checklists (chk_datum, chk_completed, chk_master_name, chk_master_id)
         OUTPUT INSERTED.chk_id, INSERTED.chk_datum, INSERTED.chk_completed, INSERTED.chk_master_name
-        select getutcdate(), 0, chm_name
+        select getutcdate(), 0, chm_name, chm_id
         from checklist_master
         where chm_id = %s
     """
@@ -69,6 +69,9 @@ def get_latest_checklist(db: "DatabaseConnection", master_id: int, expiry: int, 
     Retrieves the latest checklist for a given master ID that is not yet completed
     and has been created within the specified expiry time.
 
+    Checklists belong to their master via chk_master_id; older ones without it (NULL) are
+    matched by name, which every bar shares ("Dienstbeginn"), so those stay ambiguous.
+
     Parameters:
     - db (DatabaseConnection): The database connection object.
     - master_id (int): The ID of the checklist master.
@@ -80,12 +83,14 @@ def get_latest_checklist(db: "DatabaseConnection", master_id: int, expiry: int, 
     query: LiteralString = """
         select top 1 chk_id, chk_datum, chk_completed, chk_master_name
         from checklists
-        where chk_master_name = (select chm_name from checklist_master where chm_id = %s)
+        where (chk_master_id = %s
+               or (chk_master_id is null
+                   and chk_master_name = (select chm_name from checklist_master where chm_id = %s)))
         and chk_datum >= DATEADD(minute, -%s, GETUTCDATE())
         and chk_completed = %s 
         order by chk_datum desc
     """
-    result: DBResult = db.execute_query(query, (master_id, expiry, closed))
+    result: DBResult = db.execute_query(query, (master_id, master_id, expiry, closed))
     if not result:
         return None
     return Checklist(id=result[0][0], datum=result[0][1], completed=result[0][2], master_name=result[0][3])
@@ -270,8 +275,15 @@ def get_checklists_for_master(db: "DatabaseConnection", master_name: int) -> lis
 
 def get_checklist_history(db: "DatabaseConnection", master_id: int) -> list[Checklist]:
     """Retrieves all checklist instances for a given master, ordered by date descending."""
-    query = """select chk_id, chk_datum, chk_completed, chk_master_name from checklists where chk_master_name = (select chm_name from checklist_master where chm_id = %s) order by chk_datum desc"""
-    results: DBResult = db.execute_query(query, (master_id,))
+    query: LiteralString = """
+        select chk_id, chk_datum, chk_completed, chk_master_name
+        from checklists
+        where (chk_master_id = %s
+               or (chk_master_id is null
+                   and chk_master_name = (select chm_name from checklist_master where chm_id = %s)))
+        order by chk_datum desc
+    """
+    results: DBResult = db.execute_query(query, (master_id, master_id))
     if not results:
         return []
     return [Checklist(id=row[0], datum=row[1], completed=row[2], master_name=row[3]) for row in results]
@@ -334,4 +346,121 @@ def delete_checklist_answer(db: "DatabaseConnection", answer_id: int) -> None:
     """Deletes a checklist answer."""
     query = "DELETE FROM checklist_answers WHERE cha_id = %d"
     db.execute_query(query, (answer_id,))
+# endregion
+
+
+# region Shift check (read-only)
+@dataclass
+class ShiftChecklistFinding:
+    """A shift (waiter of one daily checkpoint) lacking the closed start and/or end checklist."""
+    checkpoint_id: int
+    checkpoint_date: str  # ISO date (yyyy-mm-dd)
+    waiter: str  # rechnung_kellnerKurzName == checklist category
+    first_invoice: str  # ISO datetime, local time like the invoices
+    last_invoice: str
+    start_checklist_found: bool
+    end_checklist_found: bool
+
+
+@dataclass
+class _ClosedChecklist:
+    id: int
+    local_datum: datetime
+
+
+class _ShiftRow(NamedTuple):
+    """One row of get_shift_checkpoints."""
+    checkpoint_id: int
+    checkpoint_date: date | str  # TDS 7.0 delivers DATE columns as text (yyyy-mm-dd)
+    waiter: str
+    first_invoice: datetime
+    last_invoice: datetime
+
+
+def _utc_to_local(utc_naive: datetime) -> datetime:
+    """checklists.chk_datum is written with getutcdate(); invoices carry the server's local time."""
+    return utc_naive.replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+
+
+def get_shift_checkpoints(db: "DatabaseConnection", months: int) -> "DBResult":
+    """
+    Daily checkpoints (checkpoint_typ 1) of the last `months` months with the first and last
+    invoice per waiter. checkpoint_info holds the date as text (dd.mm.yyyy, style 104).
+    """
+    query: LiteralString = """
+        SELECT cp.checkpoint_id, cp_date.d, r.rechnung_kellnerKurzName,
+               MIN(r.rechnung_dt_erstellung), MAX(r.rechnung_dt_erstellung)
+        FROM journal_checkpoints cp
+        CROSS APPLY (SELECT TRY_CONVERT(date, CAST(cp.checkpoint_info AS NVARCHAR(50)), 104) AS d) cp_date
+        JOIN rechnungen_basis r ON r.checkpoint_tag = cp.checkpoint_id
+        WHERE cp.checkpoint_typ = '1'
+          AND cp_date.d >= DATEADD(month, -%d, CAST(GETDATE() AS date))
+          AND r.rechnung_kellnerKurzName IS NOT NULL
+        GROUP BY cp.checkpoint_id, cp_date.d, r.rechnung_kellnerKurzName
+        ORDER BY cp_date.d DESC, r.rechnung_kellnerKurzName
+    """
+    return db.execute_query(query, (months,))
+
+
+def get_closed_checklists_by_category(db: "DatabaseConnection", utc_from: datetime,
+                                      utc_to: datetime) -> dict[str, list[_ClosedChecklist]]:
+    """
+    Closed checklists between the two UTC times, keyed by the category of their master.
+    Checklists created before chk_master_id existed only store the master's name, so such a
+    checklist counts for every category that has a master of that name.
+    """
+    query: LiteralString = """
+        SELECT c.chk_id, c.chk_datum, m.chm_category
+        FROM checklists c
+        JOIN checklist_master m ON m.chm_id = c.chk_master_id
+            OR (c.chk_master_id IS NULL AND m.chm_name = c.chk_master_name)
+        WHERE c.chk_completed = 1 AND c.chk_datum >= %s AND c.chk_datum <= %s
+    """
+    rows: "DBResult" = db.execute_query(query, (utc_from, utc_to))
+    by_category: dict[str, list[_ClosedChecklist]] = {}
+    for chk_id, chk_datum, category in rows or []:
+        by_category.setdefault(category, []).append(
+            _ClosedChecklist(id=chk_id, local_datum=_utc_to_local(chk_datum)))
+    return by_category
+
+
+def find_shifts_without_checklists(db: "DatabaseConnection", months: int = 1,
+                                   tolerance_mins: int = 60) -> list[ShiftChecklistFinding]:
+    """
+    Shifts of the last `months` months where a waiter that is a checklist category lacks a closed
+    checklist within +/- `tolerance_mins` of the first invoice and a second, different one within
+    +/- `tolerance_mins` of the last invoice. Only reads from the database.
+    """
+    # waiters without any checklist (e.g. a manager account) can never pass: leave them out
+    categories: set[str] = {m.category for m in get_all_checklist_masters(db)}
+    shifts: list[_ShiftRow] = [_ShiftRow(*row) for row in get_shift_checkpoints(db, months) or []
+                               if row[2] in categories]
+    if not shifts:
+        return []
+    tolerance: timedelta = timedelta(minutes=tolerance_mins)
+    # one day of slack covers the UTC/local offset
+    utc_from: datetime = min(s.first_invoice for s in shifts) - tolerance - timedelta(days=1)
+    utc_to: datetime = max(s.last_invoice for s in shifts) + tolerance + timedelta(days=1)
+    checklists: dict[str, list[_ClosedChecklist]] = get_closed_checklists_by_category(
+        db, utc_from, utc_to)
+
+    findings: list[ShiftChecklistFinding] = []
+    for checkpoint_id, checkpoint_date, waiter, first_invoice, last_invoice in shifts:
+        candidates: list[_ClosedChecklist] = checklists.get(waiter, [])
+        near_start: set[int] = {c.id for c in candidates
+                                if abs(c.local_datum - first_invoice) <= tolerance}
+        near_end: set[int] = {c.id for c in candidates
+                              if abs(c.local_datum - last_invoice) <= tolerance}
+        start_found = bool(near_start)
+        # the end needs a checklist other than the one used for the start
+        end_found = bool(near_end) and len(near_start | near_end) >= 2
+        if start_found and end_found:
+            continue
+        cp_date: str = checkpoint_date.isoformat() if isinstance(checkpoint_date, date) \
+            else str(checkpoint_date)
+        findings.append(ShiftChecklistFinding(
+            checkpoint_id=checkpoint_id, checkpoint_date=cp_date, waiter=waiter,
+            first_invoice=first_invoice.isoformat(), last_invoice=last_invoice.isoformat(),
+            start_checklist_found=start_found, end_checklist_found=end_found))
+    return findings
 # endregion

@@ -192,6 +192,17 @@ export function useChecklist(options = {}) {
         });
     };
 
+    // read-only check on the server: shifts of the last month without closed start/end checklists
+    const fetchShiftsWithoutChecklist = async () => {
+        let findings = null;
+        await executeRequest(async () => {
+            const response = await axios.get(api('shifts_without_checklist'));
+            if (!response.data?.success) throw new Error('Checking the shifts failed.');
+            findings = asArray(response);
+        });
+        return findings;
+    };
+
     // tapping the already selected choice again resets the answer to "open"
     const updateChecklistAnswer = async (answer, choice) => {
         const previous = answer.choice;
@@ -251,5 +262,6 @@ export function useChecklist(options = {}) {
         createNewChecklist,
         closeChecklist,
         updateChecklistAnswer,
+        fetchShiftsWithoutChecklist,
     };
 }
