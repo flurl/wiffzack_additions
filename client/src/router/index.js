@@ -86,6 +86,7 @@ const router = createRouter({
 // doesn't interact with the URL nor automatically triggers the initial navigation.
 // It is created with createMemoryHistory() and requires
 // to push the initial navigation
-router.push(window.location.pathname)
+// (repeated slashes, e.g. "//checklist" from a hand-written URL, would match no route)
+router.push(window.location.pathname.replace(/\/{2,}/g, '/'))
 
 export default router
